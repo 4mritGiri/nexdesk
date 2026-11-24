@@ -84,3 +84,7 @@ the person picks which screen. Mouse and keyboard are injected through the Remot
 * Runtime needs `xdg-desktop-portal` plus your desktop's backend (GNOME: `xdg-desktop-portal-gnome`, KDE: `-kde`, wlroots: `-wlr`) and PipeWire; Ubuntu has them.
 * One screen per share (the one picked in the dialog). Backend choice is automatic; force with `NEXDESK_BACKEND=x11|wayland`.
 * Tested here: PipeWire frame receiving against a real daemon, the portal handshake against xdg-desktop-portal-wlr in headless sway (stopped at the compositor's screencopy, a sandbox limit). Not tested: a real GNOME/KDE dialog and RemoteDesktop input. Please report what you see.
+
+
+## Flow control and delay
+The agent numbers every screen update (`FrameEnd(n)`, sent after the last tile of an update) and the viewer answers `FrameAck(n)` once it has *drawn* it. The agent keeps at most 3 updates unacknowledged; while the limit is reached it captures nothing, so the next update contains everything that changed meanwhile. A slow link or a slow viewer therefore lowers the frame rate instead of building a queue (before this, seconds of old updates could sit in socket buffers). A viewer that never acknowledges (older version) is detected after 3 s and served without flow control. The viewer pings through its own event loop every 2 s and shows the round trip in the window title: that is the delay you feel when you click. Test: `xvfb-run -a cargo test -p nexdesk-peer --test flow`.

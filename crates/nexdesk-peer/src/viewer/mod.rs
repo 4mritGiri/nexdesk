@@ -53,6 +53,11 @@ struct App {
     bar_open: bool,
     bar_until: Option<Instant>,
     hover: Option<Action>,
+    /// The update number to acknowledge once it has been drawn (the agent paces itself by these).
+    pending_ack: Option<(u32, Instant)>,
+    /// Round trip of the last ping through this window's own event loop, in milliseconds.
+    delay_ms: Option<u64>,
+    last_ping: Instant,
     /// The target is this very computer: forwarding input would move the real pointer under the user's hand.
     local_locked: bool,
     /// Keep the floating bar (full screen) visible.
@@ -88,6 +93,15 @@ struct App {
     /// Mouse buttons (bit 0 = left, 1 = middle, 2 = right) and keys the remote side believes are down.
     held_buttons: u8,
     held_keys: HashSet<u16>,
+}
+
+/// Marks the pings this window sends itself (the connection keep-alive pings are plain counters).
+const UI_PING: u64 = 1 << 62;
+
+/// Milliseconds since the first call (a clock for ping round trips).
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 const SHOW_FOR: Duration = Duration::from_secs(3);
@@ -311,7 +325,11 @@ impl App {
             .map(|(m, _)| m.clone());
         let chat_geom = self.chat_geom();
         let (docked, docked_h, ui) = (self.docked(), self.header_h(), self.ui());
-        let (title, pinned, fullscreen) = (self.title.clone(), self.pinned, self.fullscreen);
+        let title = match self.delay_ms {
+            Some(ms) => format!("{}  \u{b7}  {ms} ms", self.title),
+            None => self.title.clone(),
+        };
+        let (pinned, fullscreen) = (self.pinned, self.fullscreen);
         let dot = if self.screen.is_none() {
             overlay::dot_idle()
         } else if self.control || self.view_only {
@@ -376,6 +394,9 @@ impl App {
             overlay::draw_toast(&mut canvas, &m);
         }
         let _ = buf.present();
+        if let Some((n, _)) = self.pending_ack.take() {
+            let _ = self.out.send(Msg::FrameAck(n));
+        }
     }
 
     fn do_action(&mut self, action: Action) {
@@ -654,20 +675,32 @@ impl ApplicationHandler<Ev> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
-        let mut next: Option<Instant> = None;
+        // a window that cannot draw (hidden, minimised) must not stall the agent: acknowledge anyway
+        if let Some((n, since)) = self.pending_ack {
+            if since.elapsed() > Duration::from_millis(250) {
+                self.pending_ack = None;
+                let _ = self.out.send(Msg::FrameAck(n));
+            }
+        }
+        // measure the delay through our own event loop: what you feel when you click
+        if self.last_ping.elapsed() >= Duration::from_secs(2) {
+            self.last_ping = now;
+            let _ = self.out.send(Msg::Ping(UI_PING | now_ms()));
+        }
+        let mut next: Option<Instant> = Some(now + Duration::from_millis(250));
         if let Some(t) = self.bar_until {
             if t <= now {
                 self.bar_until = None;
                 self.redraw();
             } else {
-                next = Some(t);
+                next = Some(next.map_or(t, |n| n.min(t)));
             }
         }
         if let Some(t) = self.drop_at {
             if t <= now {
                 self.start_send();
             } else {
-                next = Some(t);
+                next = Some(next.map_or(t, |n| n.min(t)));
             }
         }
         if let Some((_, t)) = &self.toast {
@@ -711,6 +744,15 @@ impl ApplicationHandler<Ev> for App {
             Ev::Msg(Msg::Monitors { current, rects }) => {
                 self.current_monitor = usize::from(current).min(rects.len().saturating_sub(1));
                 self.monitors = rects;
+                self.redraw();
+            }
+            Ev::Msg(Msg::FrameEnd(n)) => {
+                // acknowledged after the next draw, so the agent's pacing includes our own drawing time
+                self.pending_ack = Some((n, Instant::now()));
+                self.redraw();
+            }
+            Ev::Msg(Msg::Pong(sent)) if sent & UI_PING != 0 => {
+                self.delay_ms = Some(now_ms().saturating_sub(sent & !UI_PING));
                 self.redraw();
             }
             Ev::Msg(m @ Msg::Tile { .. }) => {
@@ -1305,6 +1347,9 @@ pub fn run() {
         bar_open: false,
         bar_until: None,
         hover: None,
+        pending_ack: None,
+        delay_ms: None,
+        last_ping: Instant::now(),
         local_locked,
         pinned: false,
         native_frame: std::env::args().any(|a| a == "--native-frame"),

@@ -157,13 +157,13 @@ pub struct NexDeskApp {
     log_entries: Vec<logs::Entry>,
     conn_log: Vec<logs::Entry>,
     log_loaded: Option<std::time::Instant>,
-    confirm_clear: bool,
-    books: AddressBooks,
-    book_sel: Option<usize>,
-    book_input: Entity<TextInput>,
+    pub confirm_clear: bool,
+    pub books: AddressBooks,
+    pub book_sel: Option<usize>,
+    pub book_input: Entity<TextInput>,
 
     pub prefs: Settings,
-    menu_open: bool,
+    pub menu_open: bool,
     info_dialog: Option<InfoDialog>,
 
     // password vault
@@ -178,7 +178,7 @@ pub struct NexDeskApp {
     save_pw: bool,
     confirm_wipe: bool,
     /// Network scan for computers with RDP enabled (Devices page).
-    scan: Option<nexdesk_core::discover::Scan>,
+    pub scan: Option<nexdesk_core::discover::Scan>,
 
     // Remote Control (NexDesk peer protocol)
     remote_addr: Entity<TextInput>,
@@ -198,17 +198,17 @@ pub struct NexDeskApp {
     files_request: Option<(u32, u64, String)>,
     chat_log: Vec<(bool, String)>,
     chat_input: Entity<TextInput>,
-    share_view_only: bool,
-    share_clipboard: bool,
+    pub share_view_only: bool,
+    pub share_clipboard: bool,
     /// Show the relay server and sharing options on the Remote Control page.
-    remote_adv: bool,
+    pub remote_adv: bool,
     viewers: Vec<std::process::Child>,
     /// Focus anchor for the window itself, so Esc/Enter work when no text field has focus.
     root_focus: FocusHandle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum VaultDlg {
+pub enum VaultDlg {
     Setup,
     Unlock,
     UseRecovery,
@@ -218,11 +218,11 @@ enum VaultDlg {
 
 /// What the Preferences page needs to know about the vault.
 #[derive(Clone, Copy)]
-struct VaultStatus {
-    exists: bool,
-    unlocked: bool,
-    count: usize,
-    confirm_wipe: bool,
+pub struct VaultStatus {
+    pub exists: bool,
+    pub unlocked: bool,
+    pub count: usize,
+    pub confirm_wipe: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -375,7 +375,7 @@ impl NexDeskApp {
     }
 
     /// Change a preference, save it and apply it immediately.
-    fn update_settings(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
+    pub fn update_settings(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
         f(&mut self.prefs);
         crate::theme::set_theme(self.prefs.theme);
         if let Err(e) = self.prefs.save() {
@@ -398,7 +398,7 @@ impl NexDeskApp {
             .unwrap_or(false)
     }
 
-    fn open_vault_dialog(&mut self, kind: VaultDlg, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_vault_dialog(&mut self, kind: VaultDlg, window: &mut Window, cx: &mut Context<Self>) {
         for i in [&self.vault_pw1, &self.vault_pw2, &self.vault_rec] {
             i.update(cx, |i, cx| i.reset(cx));
         }
@@ -412,7 +412,7 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    fn close_vault_dialog(&mut self, cx: &mut Context<Self>) {
+    pub fn close_vault_dialog(&mut self, cx: &mut Context<Self>) {
         self.vault_dialog = None;
         self.vault_error = None;
         self.vault_new_key = None;
@@ -427,7 +427,7 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    fn vault_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn vault_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(kind) = self.vault_dialog else {
             return;
         };
@@ -502,14 +502,14 @@ impl NexDeskApp {
         }
     }
 
-    fn lock_vault(&mut self, cx: &mut Context<Self>) {
+    pub fn lock_vault(&mut self, cx: &mut Context<Self>) {
         self.vault = None;
         self.confirm_wipe = false;
         self.state.status = "Vault locked.".into();
         cx.notify();
     }
 
-    fn wipe_vault_passwords(&mut self, cx: &mut Context<Self>) {
+    pub fn wipe_vault_passwords(&mut self, cx: &mut Context<Self>) {
         if !self.confirm_wipe {
             self.confirm_wipe = true;
             cx.notify();
@@ -525,7 +525,7 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    fn forget_saved_password(&mut self, cx: &mut Context<Self>) {
+    pub fn forget_saved_password(&mut self, cx: &mut Context<Self>) {
         if let (Some(p), Some(v)) = (self.selected_profile_cloned(), self.vault.as_mut()) {
             let _ = v.remove(&p.name);
             self.state.status = format!("Saved password for \"{}\" removed.", p.name);
@@ -724,7 +724,7 @@ impl NexDeskApp {
         }))
     }
 
-    fn remote_connect(&mut self, cx: &mut Context<Self>) {
+    pub fn remote_connect(&mut self, cx: &mut Context<Self>) {
         let raw = self.remote_addr.read(cx).value().trim().to_string();
         let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
         let (addr, relay) = if nexdesk_network::proto::valid_id(&compact) {
@@ -757,7 +757,7 @@ impl NexDeskApp {
         self.remote_msg = "Contacting the agent...".into();
     }
 
-    fn toggle_agent(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_agent(&mut self, cx: &mut Context<Self>) {
         if let Some(mut a) = self.agent.take() {
             a.stop();
             self.agent_fp = None;
@@ -803,7 +803,7 @@ impl NexDeskApp {
         self.files_request = None;
     }
 
-    fn send_chat(&mut self, cx: &mut Context<Self>) {
+    pub fn send_chat(&mut self, cx: &mut Context<Self>) {
         let text = self.chat_input.read(cx).value().trim().to_string();
         if text.is_empty() {
             return;
@@ -820,7 +820,7 @@ impl NexDeskApp {
     }
 
     /// Copy this computer's ID (digits only, no spaces) to the clipboard.
-    fn copy_id(&mut self, cx: &mut Context<Self>) {
+    pub fn copy_id(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.agent_id.clone() {
             cx.write_to_clipboard(ClipboardItem::new_string(id));
             self.remote_msg = "ID copied.".into();
@@ -828,7 +828,7 @@ impl NexDeskApp {
     }
 
     /// Give this computer a new ID. Sharing restarts so the relay learns it; the fingerprint stays the same.
-    fn new_id(&mut self, cx: &mut Context<Self>) {
+    pub fn new_id(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = nexdesk_peer::store::default_dir() else {
             self.remote_msg = "Cannot find the config directory.".into();
             return;
@@ -851,7 +851,7 @@ impl NexDeskApp {
         self.agent_request = None;
     }
 
-    fn refresh_logs(&mut self) {
+    pub fn refresh_logs(&mut self) {
         self.conn_log = logs::read_tail(LogKind::Connection, 2000);
         if let Screen::Logs(kind) = self.nav.screen {
             self.log_entries = if kind == LogKind::Connection {
@@ -867,7 +867,7 @@ impl NexDeskApp {
     // Navigation (back / forward like a file manager)
     // ------------------------------------------------------------------
 
-    fn navigate(&mut self, screen: Screen, cx: &mut Context<Self>) {
+    pub fn navigate(&mut self, screen: Screen, cx: &mut Context<Self>) {
         if self.nav.screen != screen {
             self.history.truncate(self.hist_pos + 1);
             self.history.push(screen);
@@ -879,7 +879,7 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    fn go_back(&mut self, cx: &mut Context<Self>) {
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.hist_pos > 0 {
             self.hist_pos -= 1;
             self.nav.screen = self.history[self.hist_pos];
@@ -887,7 +887,7 @@ impl NexDeskApp {
         }
     }
 
-    fn go_forward(&mut self, cx: &mut Context<Self>) {
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
         if self.hist_pos + 1 < self.history.len() {
             self.hist_pos += 1;
             self.nav.screen = self.history[self.hist_pos];
@@ -895,7 +895,7 @@ impl NexDeskApp {
         }
     }
 
-    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = !self.search_open;
         if self.search_open {
             let fh = self.search_input.read(cx).focus_handle.clone();
@@ -916,7 +916,7 @@ impl NexDeskApp {
             .cloned()
     }
 
-    fn open_editor_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_editor_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_editor(None, window, cx);
         let speed = self.prefs.default_speed;
         if let Some(ed) = self.editor.as_mut() {
@@ -925,14 +925,14 @@ impl NexDeskApp {
     }
 
     /// New connection with the host already filled in (from the network scan).
-    fn add_discovered(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn add_discovered(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
         self.open_editor_new(window, cx);
         if let Some(ed) = self.editor.as_ref() {
             ed.host.update(cx, |i, cx| i.set_value(&host, cx));
         }
     }
 
-    fn open_editor_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_editor_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.selected_profile_cloned() {
             Some(p) => self.open_editor(Some(p), window, cx),
             None => {
@@ -1157,7 +1157,7 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    fn duplicate_selected(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn duplicate_selected(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut p) = self.selected_profile_cloned() else {
             self.state.status = "Select a connection to duplicate.".into();
             cx.notify();
@@ -1183,7 +1183,7 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    fn delete_selected(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn delete_selected(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected_profile else {
             self.state.status = "Select a connection to delete.".into();
             cx.notify();
@@ -1222,7 +1222,7 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    fn open_password_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_password_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected_profile else {
             self.state.status = "Select a connection first.".into();
             cx.notify();
@@ -1328,7 +1328,7 @@ impl NexDeskApp {
         }
     }
 
-    fn disconnect_session(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub fn disconnect_session(&mut self, id: u64, cx: &mut Context<Self>) {
         match self.state.sessions.disconnect(id) {
             Ok(_) => {
                 self.state.status = format!("Disconnect requested for session #{id}.");
@@ -4809,7 +4809,7 @@ fn editor_dialog(ed: &Editor, cx: &mut Context<NexDeskApp>) -> impl IntoElement 
 // Buttons
 // ============================================================================
 
-fn toolbar_button(
+pub fn toolbar_button(
     label: &'static str,
     enabled: bool,
     destructive: bool,
@@ -4843,7 +4843,7 @@ fn toolbar_button(
         .child(label)
 }
 
-fn action_button(
+pub fn action_button(
     label: &'static str,
     enabled: bool,
     cx: &mut Context<NexDeskApp>,

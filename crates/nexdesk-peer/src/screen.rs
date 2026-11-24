@@ -45,13 +45,16 @@ impl Screen {
             return Err(PeerError::Proto("tile outside the screen"));
         }
         let px = unpack_pixels(lz4, w as u16, h as u16)?;
+        // BGRX bytes read as a little-endian u32 are already 0x00RRGGBB once the unused byte is cleared
         for row in 0..h {
             let dst = ((y + row) * self.w + x) as usize;
             let src = (row * w * 4) as usize;
-            for col in 0..w as usize {
-                let p = &px[src + col * 4..src + col * 4 + 4];
-                self.buf[dst + col] =
-                    u32::from(p[2]) << 16 | u32::from(p[1]) << 8 | u32::from(p[0]);
+            let line = &px[src..src + w as usize * 4];
+            for (d, p) in self.buf[dst..dst + w as usize]
+                .iter_mut()
+                .zip(line.chunks_exact(4))
+            {
+                *d = u32::from_le_bytes([p[0], p[1], p[2], 0]);
             }
         }
         Ok(())

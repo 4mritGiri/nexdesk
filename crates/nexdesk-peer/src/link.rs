@@ -14,8 +14,11 @@ pub const MAX_FRAME: usize = nexdesk_crypto::MAX_RECORD + 64;
 const AAD: &[u8] = b"nexdesk-peer-v1";
 
 pub fn write_frame(s: &mut impl Write, data: &[u8]) -> Result<(), PeerError> {
-    s.write_all(&(data.len() as u32).to_be_bytes())?;
-    s.write_all(data)?;
+    // one write: a separate 4 byte write would be its own packet and its own system call
+    let mut buf = Vec::with_capacity(4 + data.len());
+    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    buf.extend_from_slice(data);
+    s.write_all(&buf)?;
     s.flush()?;
     Ok(())
 }

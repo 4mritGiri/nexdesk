@@ -140,6 +140,11 @@ pub enum Msg {
     Clip(String),
     Ping(u64),
     Pong(u64),
+    /// agent -> viewer: every tile of one screen update has been sent (the number counts up).
+    FrameEnd(u32),
+    /// viewer -> agent: that update has been shown. The agent keeps at most a couple of updates in flight, so a
+    /// slow link or a slow viewer makes the picture skip ahead instead of falling seconds behind.
+    FrameAck(u32),
 }
 
 const T_HELLO: u8 = 1;
@@ -163,6 +168,8 @@ const T_FACK: u8 = 0x55;
 const T_FABORT: u8 = 0x56;
 const T_PING: u8 = 0x20;
 const T_PONG: u8 = 0x21;
+const T_FRAME_END: u8 = 0x06;
+const T_FRAME_ACK: u8 = 0x22;
 
 fn bad(m: &'static str) -> PeerError {
     PeerError::Proto(m)
@@ -300,6 +307,14 @@ impl Msg {
             }
             Msg::Pong(n) => {
                 v.push(T_PONG);
+                v.extend_from_slice(&n.to_be_bytes());
+            }
+            Msg::FrameEnd(n) => {
+                v.push(T_FRAME_END);
+                v.extend_from_slice(&n.to_be_bytes());
+            }
+            Msg::FrameAck(n) => {
+                v.push(T_FRAME_ACK);
                 v.extend_from_slice(&n.to_be_bytes());
             }
         }
@@ -555,6 +570,15 @@ impl Msg {
                     Msg::Pong(n)
                 }
             }
+            T_FRAME_END | T_FRAME_ACK => {
+                exact(4)?;
+                let n = u32at(0)?;
+                if tag == T_FRAME_END {
+                    Msg::FrameEnd(n)
+                } else {
+                    Msg::FrameAck(n)
+                }
+            }
             _ => return Err(bad("unknown message")),
         })
     }
@@ -639,6 +663,8 @@ mod tests {
         rt(Msg::Clip("héllo\nworld".into()));
         rt(Msg::Ping(u64::MAX));
         rt(Msg::Pong(1));
+        rt(Msg::FrameEnd(7));
+        rt(Msg::FrameAck(u32::MAX));
         rt(Msg::Chat("hi there \u{1F600}".into()));
         rt(Msg::FilesOffer {
             batch: 7,

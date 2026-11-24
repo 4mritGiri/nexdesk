@@ -1,6 +1,6 @@
 //! Agent: share this X11 screen with one authenticated, consenting viewer at a time.
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,6 +15,9 @@ use crate::PeerError;
 const FRAME_TIME: Duration = Duration::from_millis(33);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// Screen updates sent but not yet shown by the viewer. More than this and the agent waits and then sends the
+/// newest picture instead, so the viewer is never seconds behind.
+const MAX_INFLIGHT: u32 = 3;
 
 /// Who may connect and what they may do.
 pub struct Policy {
@@ -181,6 +184,8 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
     }
 
     let done = Arc::new(AtomicBool::new(false));
+    let acked = Arc::new(AtomicU32::new(0));
+    let acked_input = acked.clone();
     let (tx, rx) = mpsc::channel::<Msg>();
     let clip = if policy.clipboard && !policy.view_only {
         match crate::clip::ClipSync::start(tx.clone()) {
@@ -221,6 +226,7 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
                     Ok(Msg::SelectMonitor(i)) => {
                         let _ = tx.send(Msg::SelectMonitor(i)); // handled by the capture loop
                     }
+                    Ok(Msg::FrameAck(n)) => acked_input.store(n, Ordering::Relaxed),
                     Ok(Msg::Clip(t)) => {
                         if let Some(c) = &clip {
                             c.set_remote(t);
@@ -359,6 +365,8 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
         })?;
 
     let mut last_size_check = Instant::now();
+    // flow control: updates sent, and when we started waiting for the viewer to catch up
+    let (mut sent, mut flow, mut waiting_since) = (0u32, true, None::<Instant>);
     let result = (|| -> Result<(), PeerError> {
         while !done.load(Ordering::Relaxed) {
             let t0 = Instant::now();
@@ -377,13 +385,27 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
                     m => writer.send(&m)?,
                 }
             }
+            if flow && sent.wrapping_sub(acked.load(Ordering::Relaxed)) >= MAX_INFLIGHT {
+                // the viewer has not shown the last updates yet: do not pile more on the wire
+                let since = *waiting_since.get_or_insert_with(Instant::now);
+                if acked.load(Ordering::Relaxed) == 0 && since.elapsed() > Duration::from_secs(3) {
+                    flow = false; // a viewer that never acknowledges (older version): no flow control
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            waiting_since = None;
             if let Some(c) = capture.cursor() {
                 writer.send(&c)?;
             }
             match capture.next_update() {
                 Ok(msgs) => {
-                    for m in msgs {
-                        writer.send(&m)?;
+                    if !msgs.is_empty() {
+                        for m in msgs {
+                            writer.send(&m)?;
+                        }
+                        sent = sent.wrapping_add(1);
+                        writer.send(&Msg::FrameEnd(sent))?;
                     }
                 }
                 // a grab that fails right after a size change is not fatal: announce the new size
