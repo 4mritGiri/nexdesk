@@ -193,9 +193,9 @@ pub fn draw_bar(c: &mut Canvas, bar: &Bar, items: &[BarItem], v: &BarView, hover
         match action {
             Action::Close | Action::Minimize | Action::Fullscreen => {
                 let (col, glyph) = match action {
-                    Action::Close => (RED, 0x00_5c_10_0c),
-                    Action::Minimize => (YELLOW, 0x00_6b_4b_00),
-                    _ => (GREEN, 0x00_0b_55_16),
+                    Action::Close => (RED, 0x00_5c_10_0c_u32),
+                    Action::Minimize => (YELLOW, 0x00_6b_4b_00_u32),
+                    _ => (GREEN, 0x00_0b_55_16_u32),
                 };
                 c.disc(cx, cy, 7 * u, col);
                 if hot {

@@ -2,10 +2,10 @@ pub mod app;
 pub mod assets;
 pub mod books;
 pub mod connections;
-#[cfg(unix)]
-pub mod instance;
 pub mod devices;
 pub mod header;
+#[cfg(unix)]
+pub mod instance;
 pub mod logs;
 pub mod navigation;
 pub mod primitives;
