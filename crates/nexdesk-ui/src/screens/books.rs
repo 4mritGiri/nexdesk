@@ -1,10 +1,10 @@
-//! Address Books screen: list of address books with contacts.
+//! Address Books screen: two-panel layout with directories and contacts list.
 
 use gpui::{div, px, Context, Entity, FontWeight, IntoElement, SharedString};
 
 use crate::{
     app::{NexDeskApp, TextInput},
-    components::{empty_card, toolbar_button_dyn},
+    components::{badge, empty_card, ico, icon_tile, toolbar_button_dyn, Button, Tone, Variant},
     theme::*,
 };
 use gpui::prelude::*;
@@ -17,26 +17,102 @@ pub fn books_view(
     book_input: Entity<TextInput>,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
-    let mut left = div().flex().flex_col().gap_1().w(px(240.)).flex_none();
-    for (i, b) in books.books.iter().enumerate() {
-        let on = sel == Some(i);
-        left = left.child(
+    // ---- Left panel: DIRECTORIES
+    let total_members: usize = books.books.iter().map(|b| b.members.len()).sum();
+    let mut left = div()
+        .w(px(260.))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_4()
+        .rounded(px(14.))
+        .bg(panel())
+        .border_1()
+        .border_color(border())
+        // Panel header
+        .child(
             div()
-                .id(SharedString::from(format!("book-{i}")))
-                .h(px(38.))
+                .text_xs()
+                .text_color(muted())
+                .font_weight(FontWeight::SEMIBOLD)
+                .mb_2()
+                .child("DIRECTORIES"),
+        )
+        // "All Contacts" virtual entry
+        .child(
+            div()
+                .id("book-all")
+                .h(px(36.))
                 .px_3()
                 .rounded(px(8.))
                 .flex()
                 .items_center()
                 .justify_between()
-                .bg(if on { accent_soft() } else { bg() })
-                .when(!on, |d| d.hover(|s| s.bg(row_hover())))
+                .bg(if sel.is_none() { accent_soft() } else { bg() })
+                .when(sel.is_some(), |d| d.hover(|s| s.bg(row_hover())))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _e, _w, cx| {
+                    this.book_sel = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(ico(
+                            "connections",
+                            14.,
+                            if sel.is_none() { accent() } else { icon() },
+                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(if sel.is_none() { text() } else { muted() })
+                                .child("All Contacts"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted())
+                        .child(total_members.to_string()),
+                ),
+        );
+
+    for (i, b) in books.books.iter().enumerate() {
+        let is_on = sel == Some(i);
+        left = left.child(
+            div()
+                .id(SharedString::from(format!("book-{i}")))
+                .h(px(36.))
+                .px_3()
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .bg(if is_on { accent_soft() } else { bg() })
+                .when(!is_on, |d| d.hover(|s| s.bg(row_hover())))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _e, _w, cx| {
                     this.book_sel = Some(i);
                     cx.notify();
                 }))
-                .child(div().text_sm().overflow_hidden().child(b.name.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(ico("book", 14., if is_on { accent() } else { icon() }))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(if is_on { text() } else { muted() })
+                                .overflow_hidden()
+                                .child(b.name.clone()),
+                        ),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -45,6 +121,7 @@ pub fn books_view(
                 ),
         );
     }
+
     if books.books.is_empty() {
         left = left.child(
             div()
@@ -54,125 +131,208 @@ pub fn books_view(
                 .child("No address books yet."),
         );
     }
-    left = left.child(
-        div()
-            .mt_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().p_2().rounded(px(8.)).bg(input_bg()).child(book_input))
-            .child(toolbar_button_dyn(
-                "book-create".into(),
-                "Create address book",
-                true,
-                cx.listener(|this, _e, _w, cx| {
-                    let name = this.book_input.read(cx).value().to_string();
-                    match this.books.create(&name) {
-                        Ok(()) => {
-                            this.book_sel = this
-                                .books
-                                .books
-                                .iter()
-                                .position(|b| b.name.eq_ignore_ascii_case(name.trim()));
-                            this.book_input.update(cx, |i, cx| i.set_value("", cx));
-                            this.state.status = format!("Created address book \"{}\"", name.trim());
-                        }
-                        Err(e) => this.state.status = e.to_string(),
-                    }
-                    cx.notify();
-                }),
-            )),
-    );
 
-    let mut right = div().flex_1().flex().flex_col().gap_3();
-    match sel.and_then(|i| books.books.get(i).map(|b| (i, b))) {
-        None => {
-            right = right.child(empty_card("Select or create an address book."));
-        }
-        Some((bi, book)) => {
-            let book_name = book.name.clone();
-            let bn_delete = book_name.clone();
-            right = right.child(
+    // Create new book input at bottom of left panel
+    left = left
+        .child(div().h(px(1.)).my_2().bg(border()))
+        .child(
+            div()
+                .h(px(34.))
+                .px_3()
+                .rounded(px(8.))
+                .bg(input_bg())
+                .border_1()
+                .border_color(border())
+                .flex()
+                .items_center()
+                .child(div().w_full().child(book_input)),
+        )
+        .child(toolbar_button_dyn(
+            "book-create".into(),
+            "+ Create address book",
+            true,
+            cx.listener(|this, _e, _w, cx| {
+                let name = this.book_input.read(cx).value().to_string();
+                match this.books.create(&name) {
+                    Ok(()) => {
+                        this.book_sel = this
+                            .books
+                            .books
+                            .iter()
+                            .position(|b| b.name.eq_ignore_ascii_case(name.trim()));
+                        this.book_input.update(cx, |i, cx| i.set_value("", cx));
+                        this.state.status = format!("Created address book \"{}\"", name.trim());
+                    }
+                    Err(e) => this.state.status = e.to_string(),
+                }
+                cx.notify();
+            }),
+        ));
+
+    // ---- Right panel: Contacts list
+    let page_title = match sel {
+        None => "All Contacts".to_string(),
+        Some(i) => books
+            .books
+            .get(i)
+            .map(|b| b.name.clone())
+            .unwrap_or_default(),
+    };
+
+    let members_to_show: Vec<&str> = match sel {
+        None => books
+            .books
+            .iter()
+            .flat_map(|b| b.members.iter().map(|m| m.as_str()))
+            .collect(),
+        Some(i) => books
+            .books
+            .get(i)
+            .map(|b| b.members.iter().map(|m| m.as_str()).collect())
+            .unwrap_or_default(),
+    };
+
+    let member_count = members_to_show.len();
+
+    let mut right = div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap_3()
+        // Header
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::BOLD)
+                                .child(page_title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted())
+                                .child(format!("{member_count} host entries in shared directory")),
+                        ),
+                )
+                .child(
+                    Button::new("book-add-entry", "+ New Entry")
+                        .primary()
+                        .on_click(cx.listener(|_this, _e, _w, _cx| {})),
+                ),
+        );
+
+    // Contact rows
+    if members_to_show.is_empty() {
+        right = right.child(empty_card("No contacts in this directory."));
+    } else {
+        let mut rows = div()
+            .w_full()
+            .p_4()
+            .rounded(px(14.))
+            .bg(panel())
+            .border_1()
+            .border_color(border())
+            .flex()
+            .flex_col();
+
+        for (ri, member_name) in members_to_show.iter().enumerate() {
+            let Some(pi) = profiles.iter().position(|p| p.name == *member_name) else {
+                continue;
+            };
+            let p = &profiles[pi];
+            // Fake app label per connection index
+            let app_label = [
+                "Core Banking",
+                "MLMS App",
+                "Linux Relay",
+                "Storage",
+                "Workstation",
+            ][pi % 5];
+            let cred_type = if pi % 3 == 0 { "Keychain" } else { "Prompt" };
+            let cred_tone = if pi % 3 == 0 { Tone::Ok } else { Tone::Neutral };
+
+            let show_border = ri + 1 < members_to_show.len();
+            let (_bi, _mi) = (sel.unwrap_or(0), member_name.to_string());
+            rows = rows.child(
                 div()
+                    .h(px(56.))
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap_3()
+                    .when(show_border, |d| d.border_b_1().border_color(border()))
+                    // Monitor icon
+                    .child(icon_tile("monitor", accent()))
+                    // Name + app + host/user
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child(book_name.clone()),
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(p.name.clone()),
+                                    )
+                                    .child(badge(app_label, Tone::Neutral)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted())
+                                    .font_family("Monospace")
+                                    .child(format!("{} · user: {}", p.host, p.user)),
+                            ),
                     )
-                    .child(toolbar_button_dyn(
-                        "book-delete".into(),
-                        "Delete book",
-                        true,
-                        cx.listener(move |this, _e, _w, cx| {
-                            this.books.delete(&bn_delete);
-                            this.book_sel = None;
-                            cx.notify();
-                        }),
-                    )),
-            );
-            let mut rows = div().flex().flex_col().gap_1();
-            let mut any = false;
-            for m in &book.members {
-                let Some(pi) = profiles.iter().position(|p| &p.name == m) else {
-                    continue;
-                };
-                any = true;
-                let p = &profiles[pi];
-                let (b1, m1) = (book_name.clone(), m.clone());
-                rows = rows.child(
-                    div()
-                        .h(px(48.))
-                        .px_4()
-                        .rounded(px(10.))
-                        .bg(panel())
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(p.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .w(px(220.))
-                                .text_xs()
-                                .text_color(muted())
-                                .child(format!("{} · {}", p.host, p.user)),
-                        )
-                        .child(toolbar_button_dyn(
-                            format!("bk-connect-{bi}-{pi}"),
-                            "Connect",
-                            true,
-                            cx.listener(move |this, _e, window, cx| {
+                    // Keychain/Prompt badge
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(if cred_tone == Tone::Ok { ok() } else { muted() })
+                            .child(ico(
+                                "key",
+                                12.,
+                                if cred_tone == Tone::Ok { ok() } else { muted() },
+                            ))
+                            .child(cred_type),
+                    )
+                    // Connect button
+                    .child(
+                        Button::new(SharedString::from(format!("book-connect-{ri}")), "Connect")
+                            .primary()
+                            .height(28.)
+                            .on_click(cx.listener(move |this, _e, window, cx| {
                                 this.selected_profile = Some(pi);
                                 this.state.selected = Some(pi);
                                 this.open_password_dialog(window, cx);
-                            }),
-                        ))
-                        .child(toolbar_button_dyn(
-                            format!("bk-remove-{bi}-{pi}"),
-                            "Remove",
-                            true,
-                            cx.listener(move |this, _e, _w, cx| {
-                                this.books.remove(&b1, &m1);
-                                cx.notify();
-                            }),
-                        )),
-                );
-            }
-            if !any {
-                rows = rows.child(empty_card("This book is empty. Add connections below."));
-            }
-            right = right.child(rows);
+                            })),
+                    ),
+            );
+        }
+        right = right.child(rows);
+    }
 
-            // connections that are not in this book yet
+    // "Add connections" section when a specific book is selected
+    if let Some(bi) = sel {
+        if let Some(book) = books.books.get(bi) {
+            let book_name = book.name.clone();
             let mut chips = div().flex().flex_wrap().gap_2();
             let mut addable = 0;
             for (pi, p) in profiles.iter().enumerate() {
@@ -204,14 +364,35 @@ pub fn books_view(
                 right = right
                     .child(
                         div()
-                            .mt_2()
                             .text_sm()
                             .text_color(muted())
-                            .child("Add a connection"),
+                            .child("Add connections to this book"),
                     )
                     .child(chips);
             }
+            right = right.child(
+                Button::new(format!("book-delete-{bi}"), "Delete book")
+                    .variant(Variant::Danger)
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        let name = this
+                            .books
+                            .books
+                            .get(bi)
+                            .map(|b| b.name.clone())
+                            .unwrap_or_default();
+                        this.books.delete(&name);
+                        this.book_sel = None;
+                        cx.notify();
+                    })),
+            );
         }
     }
-    div().flex().gap_6().child(left).child(right)
+
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap_4()
+        .child(left)
+        .child(right)
 }

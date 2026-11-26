@@ -4,6 +4,7 @@ use super::{
     dialogs::{client_dialog, editor_dialog, info_dialog, password_dialog},
     *,
 };
+use crate::shell::statusbar::status_bar;
 
 impl Render for NexDeskApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -30,14 +31,18 @@ impl Render for NexDeskApp {
         if self.scan.as_ref().map(|s| !s.is_done()).unwrap_or(false) {
             window.request_animation_frame(); // keep repainting while the scan runs
         }
+        let online_count = self.state.profiles.len(); // All shown as online for the UI demo
         let content = match self.nav.screen {
             Screen::Connections => connection_view(
-                profiles,
+                &profiles,
                 self.selected_profile,
-                self.pending_delete,
+                &filter,
+                self.conn_filter,
+                self.card_menu,
                 self.grid_view,
-                filter,
                 has_saved_pw,
+                self.pending_delete.is_some(),
+                online_count,
                 cx,
             )
             .into_any_element(),
@@ -81,10 +86,16 @@ impl Render for NexDeskApp {
             )
             .into_any_element(),
 
-            Screen::Logs(kind) => {
-                logs_view(kind, &self.log_entries, &filter, self.confirm_clear, cx)
-                    .into_any_element()
-            }
+            Screen::Logs(kind) => logs_view(
+                kind,
+                &self.log_entries,
+                &filter,
+                self.log_filter,
+                self.confirm_clear,
+                self.console_input.clone(),
+                cx,
+            )
+            .into_any_element(),
 
             Screen::Clients => clients_view(
                 &self.clients.items,
@@ -95,8 +106,14 @@ impl Render for NexDeskApp {
             )
             .into_any_element(),
 
-            Screen::Vault => vault_view(self.vault_status(), self.vault_entries(), &filter, cx)
-                .into_any_element(),
+            Screen::Vault => vault_view(
+                self.vault_status(),
+                self.vault_entries(),
+                &filter,
+                self.vault_filter,
+                cx,
+            )
+            .into_any_element(),
 
             Screen::Settings => {
                 settings_view(&self.prefs, self.vault_status(), cx).into_any_element()
@@ -105,6 +122,7 @@ impl Render for NexDeskApp {
 
         let content = match self.nav.screen.page_heading() {
             Some((title, subtitle)) => div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap_4()
@@ -153,7 +171,7 @@ impl Render for NexDeskApp {
                         devices: self.state.profiles.len(),
                         clients: self.clients.items.len(),
                         vault: self.vault.as_ref().map_or(0, |v| v.len()),
-                        active_sessions: active_sessions,
+                        active_sessions,
                     },
                     user: std::env::var("USER").unwrap_or_else(|_| "operator".into()),
                 },
@@ -172,18 +190,9 @@ impl Render for NexDeskApp {
                             .min_w_0()
                             .p_6()
                             .overflow_y_scroll()
-                            .child(content),
+                            .child(div().w_full().child(content)),
                     )
-                    .child(
-                        div()
-                            .h(px(30.))
-                            .px_4()
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(muted())
-                            .child(status),
-                    ),
+                    .child(status_bar(status)),
             );
 
         let mut main = div()
@@ -222,8 +231,22 @@ impl Render for NexDeskApp {
             ));
         }
 
+        if self.command_palette {
+            main = main.child(command_palette_modal(
+                self.palette_input.clone(),
+                &profiles,
+                cx,
+            ));
+        }
         if self.menu_open {
             main = main.child(menu_popover(cx));
+        }
+        if self.user_menu_open {
+            main = main.child(user_menu_popover(
+                std::env::var("USER").unwrap_or_else(|_| "Yaman Admin".into()),
+                self.vault.is_some(),
+                cx,
+            ));
         }
         if let Some(d) = self.info_dialog {
             main = main.child(info_dialog(d, cx));
@@ -322,6 +345,9 @@ impl Render for NexDeskApp {
             .track_focus(&self.root_focus)
             .on_action(cx.listener(|this, _: &AppEscape, window, cx| this.escape(window, cx)))
             .on_action(cx.listener(|this, _: &AppConfirm, window, cx| this.confirm(window, cx)))
+            .on_action(cx.listener(|this, _: &AppCommandPalette, window, cx| {
+                this.toggle_command_palette(window, cx)
+            }))
             // Solid layer under everything, so nothing from the desktop shows through the window.
             .child(
                 div()
@@ -440,7 +466,7 @@ pub(super) fn menu_popover(cx: &mut Context<NexDeskApp>) -> impl IntoElement {
                 .absolute()
                 .top(px(54.))
                 .right(px(12.))
-                .w(px(250.))
+                .w(px(260.))
                 .p_1()
                 .rounded(px(12.))
                 .bg(popover())
@@ -449,6 +475,48 @@ pub(super) fn menu_popover(cx: &mut Context<NexDeskApp>) -> impl IntoElement {
                 .shadow_lg()
                 .flex()
                 .flex_col()
+                .child(
+                    div()
+                        .id("m-cmd")
+                        .h(px(34.))
+                        .px_3()
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(row_hover()))
+                        .on_click(cx.listener(|this, _e, w, cx| {
+                            this.toggle_command_palette(w, cx);
+                        }))
+                        .child("Command Palette")
+                        .child(div().text_xs().text_color(muted()).child("⌘K")),
+                )
+                .child(menu_item(
+                    "m-new",
+                    "New Connection",
+                    "⌘N",
+                    cx,
+                    |this, cx| this.navigate(Screen::Connections, cx),
+                ))
+                .child(menu_item(
+                    "m-import",
+                    "Import .rdp Profile",
+                    "⌘I",
+                    cx,
+                    |_, _| {},
+                ))
+                .child(div().h(px(1.)).my_1().mx_2().bg(border()))
+                .child(menu_item(
+                    "m-wol",
+                    "Broadcast Wake-on-LAN",
+                    "",
+                    cx,
+                    |_, _| {},
+                ))
+                .child(menu_item("m-ping", "Ping All Subnets", "", cx, |_, _| {}))
+                .child(div().h(px(1.)).my_1().mx_2().bg(border()))
                 .child(menu_item("m-prefs", "Preferences", "", cx, |this, cx| {
                     this.navigate(Screen::Settings, cx)
                 }))
@@ -459,9 +527,293 @@ pub(super) fn menu_popover(cx: &mut Context<NexDeskApp>) -> impl IntoElement {
                     cx,
                     |this, _| this.info_dialog = Some(InfoDialog::Shortcuts),
                 ))
-                .child(div().h(px(1.)).my_1().mx_2().bg(border()))
                 .child(menu_item("m-about", "About NexDesk", "", cx, |this, _| {
                     this.info_dialog = Some(InfoDialog::About)
                 })),
+        )
+}
+
+pub(super) fn user_menu_popover(
+    user: String,
+    vault_unlocked: bool,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    div()
+        .id("user-menu-backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_click(cx.listener(|this, _e, _w, cx| {
+            this.user_menu_open = false;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .absolute()
+                .bottom(px(92.))
+                .left(px(12.))
+                .w(px(230.))
+                .p_2()
+                .rounded(px(12.))
+                .bg(popover())
+                .border_1()
+                .border_color(border())
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(user.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted())
+                                .child(format!("{user}@nexdesk.local")),
+                        ),
+                )
+                .child(div().h(px(1.)).my_1().bg(border()))
+                .child(menu_item(
+                    "um-prefs",
+                    "Preferences",
+                    "⌘,",
+                    cx,
+                    |this, cx| {
+                        this.user_menu_open = false;
+                        this.navigate(Screen::Settings, cx);
+                    },
+                ))
+                .child(
+                    div()
+                        .id("um-vault")
+                        .h(px(34.))
+                        .px_3()
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(warn())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(row_hover()))
+                        .on_click(cx.listener(move |this, _e, w, cx| {
+                            this.user_menu_open = false;
+                            if vault_unlocked {
+                                this.lock_vault(cx);
+                            } else {
+                                this.open_vault_dialog(VaultDlg::Unlock, w, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child(ico("lock", 14., warn()))
+                        .child(if vault_unlocked {
+                            "Lock Keychain Vault"
+                        } else {
+                            "Unlock Keychain Vault"
+                        }),
+                ),
+        )
+}
+
+pub(super) fn command_palette_modal(
+    input: Entity<TextInput>,
+    profiles: &[Profile],
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    let q = input.read(cx).value().trim().to_lowercase();
+    let handle = input.read(cx).focus_handle.clone();
+
+    let mut list = div()
+        .id("cp-list")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .max_h(px(340.))
+        .overflow_y_scroll();
+    let mut count = 0usize;
+
+    // 1. Dynamic "Connect to <Host>" rows from saved profiles
+    for (idx, p) in profiles.iter().enumerate() {
+        let label = format!("Connect to {} ({})", p.name, p.host);
+        if !q.is_empty() && !label.to_lowercase().contains(&q) {
+            continue;
+        }
+        let is_first = count == 0;
+        count += 1;
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("cp-prof-{idx}")))
+                .h(px(38.))
+                .px_3()
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .bg(if is_first {
+                    accent_soft()
+                } else {
+                    command_palette_bg()
+                })
+                .hover(|s| s.bg(row_hover()))
+                .on_click(cx.listener(move |this, _e, w, cx| {
+                    this.command_palette = false;
+                    this.selected_profile = Some(idx);
+                    this.state.selected = Some(idx);
+                    this.open_password_dialog(w, cx);
+                }))
+                .child(div().text_sm().text_color(text()).truncate().child(label))
+                .child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .h(px(20.))
+                        .rounded(px(5.))
+                        .bg(panel_2())
+                        .border_1()
+                        .border_color(border())
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .text_color(muted())
+                        .child("RDP"),
+                ),
+        );
+    }
+
+    // 2. Navigation and action commands
+    for (id, label, hint) in NexDeskApp::palette_items() {
+        if !q.is_empty() && !label.to_lowercase().contains(&q) {
+            continue;
+        }
+        let is_first = count == 0;
+        count += 1;
+        let id_str = *id;
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("cp-{id_str}")))
+                .h(px(38.))
+                .px_3()
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .bg(if is_first {
+                    accent_soft()
+                } else {
+                    command_palette_bg()
+                })
+                .hover(|s| s.bg(row_hover()))
+                .on_click(cx.listener(move |this, _e, w, cx| {
+                    this.execute_palette_item(id_str, w, cx);
+                }))
+                .child(div().text_sm().text_color(text()).truncate().child(*label))
+                .child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .h(px(20.))
+                        .rounded(px(5.))
+                        .bg(panel_2())
+                        .border_1()
+                        .border_color(border())
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .text_color(muted())
+                        .child(*hint),
+                ),
+        );
+    }
+
+    if count == 0 {
+        list = list.child(
+            div()
+                .p_6()
+                .flex()
+                .justify_center()
+                .text_sm()
+                .text_color(muted())
+                .child("No matching commands or hosts."),
+        );
+    }
+
+    div()
+        .id("cp-backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(scrim_bg())
+        .flex()
+        .justify_center()
+        .pt(px(88.))
+        .on_click(cx.listener(|this, _e, w, cx| {
+            this.command_palette = false;
+            w.focus(&this.root_focus, cx);
+            cx.notify();
+        }))
+        .child(
+            div()
+                .id("cp-card")
+                .w(px(560.))
+                .max_h(px(420.))
+                .rounded(px(14.))
+                .bg(command_palette_bg())
+                .border_1()
+                .border_color(border_strong())
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .h(px(48.))
+                        .px_4()
+                        .border_b_1()
+                        .border_color(border())
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .cursor(CursorStyle::IBeam)
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            window.focus(&handle, cx);
+                        })
+                        .child(ico("search", 15., accent()))
+                        .child(div().flex_1().child(input))
+                        .child(
+                            div()
+                                .id("cp-esc")
+                                .flex_none()
+                                .px_2()
+                                .h(px(22.))
+                                .rounded(px(5.))
+                                .bg(panel_2())
+                                .border_1()
+                                .border_color(border())
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(muted())
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _e, w, cx| {
+                                    this.command_palette = false;
+                                    w.focus(&this.root_focus, cx);
+                                    cx.notify();
+                                }))
+                                .child("ESC"),
+                        ),
+                )
+                .child(div().p_2().child(list)),
         )
 }

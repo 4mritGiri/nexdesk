@@ -88,6 +88,8 @@ pub fn run(engine_path: std::path::PathBuf, connect: Option<String>) {
                 KeyBinding::new("enter", InputSubmit, Some("NexDeskTextInput")),
                 KeyBinding::new("escape", AppEscape, None),
                 KeyBinding::new("enter", AppConfirm, Some("NexDesk")),
+                KeyBinding::new("ctrl-k", AppCommandPalette, None),
+                KeyBinding::new("cmd-k", AppCommandPalette, None),
             ]);
 
             let bounds = Bounds::centered(None, size(px(1120.), px(720.)), cx);

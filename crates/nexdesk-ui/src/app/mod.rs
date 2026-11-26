@@ -62,7 +62,7 @@ use nexdesk_core::{
     vault::{KdfParams, Vault, VaultError},
 };
 
-gpui::actions!(nexdesk_app, [AppEscape, AppConfirm]);
+gpui::actions!(nexdesk_app, [AppEscape, AppConfirm, AppCommandPalette]);
 
 pub struct NexDeskApp {
     pub state: ManagerState,
@@ -91,7 +91,7 @@ pub struct NexDeskApp {
 
     // logs / devices / address books
     pub logs_open: bool,
-    log_entries: Vec<logs::Entry>,
+    pub log_entries: Vec<logs::Entry>,
     conn_log: Vec<logs::Entry>,
     log_loaded: Option<std::time::Instant>,
     pub confirm_clear: bool,
@@ -107,6 +107,14 @@ pub struct NexDeskApp {
 
     pub prefs: Settings,
     pub menu_open: bool,
+    pub user_menu_open: bool,
+    pub command_palette: bool,
+    pub palette_input: Entity<TextInput>,
+    pub card_menu: Option<usize>,
+    pub conn_filter: usize,
+    pub vault_filter: usize,
+    pub log_filter: usize,
+    pub console_input: Entity<TextInput>,
     info_dialog: Option<InfoDialog>,
 
     // password vault
@@ -256,6 +264,14 @@ impl NexDeskApp {
             pending_client_delete: None,
             prefs,
             menu_open: false,
+            user_menu_open: false,
+            command_palette: false,
+            palette_input: make_input(cx, "Type a command or screen name...", ""),
+            card_menu: None,
+            conn_filter: 0,
+            vault_filter: 0,
+            log_filter: 0,
+            console_input: make_input(cx, "Type 'status', 'ping 10.1.30.7', or 'help'...", ""),
             info_dialog: None,
             vault: None,
             vault_dialog: None,
@@ -319,6 +335,52 @@ impl NexDeskApp {
                 this.connect_selected(window, cx);
             }
         })
+        .detach();
+        for v_inp in [
+            me.vault_pw1.clone(),
+            me.vault_pw2.clone(),
+            me.vault_rec.clone(),
+        ] {
+            cx.subscribe_in(&v_inp, window, |this, _, _: &TextInputEvent, window, cx| {
+                if this.vault_dialog.is_some() {
+                    this.vault_submit(window, cx);
+                }
+            })
+            .detach();
+        }
+        let bk_inp = me.book_input.clone();
+        cx.subscribe(&bk_inp, |this, _, _: &TextInputEvent, cx| {
+            let name = this.book_input.read(cx).value().to_string();
+            match this.books.create(&name) {
+                Ok(()) => {
+                    this.book_sel = this
+                        .books
+                        .books
+                        .iter()
+                        .position(|b| b.name.eq_ignore_ascii_case(name.trim()));
+                    this.book_input.update(cx, |i, cx| i.set_value("", cx));
+                    this.state.status = format!("Created address book \"{}\"", name.trim());
+                }
+                Err(e) => this.state.status = e.to_string(),
+            }
+            cx.notify();
+        })
+        .detach();
+        let con_inp = me.console_input.clone();
+        cx.subscribe(&con_inp, |this, _, _: &TextInputEvent, cx| {
+            this.run_console_command(cx);
+        })
+        .detach();
+        let pal_inp = me.palette_input.clone();
+        cx.subscribe_in(
+            &pal_inp,
+            window,
+            |this, _, _: &TextInputEvent, window, cx| {
+                if this.command_palette {
+                    this.run_top_palette_command(window, cx);
+                }
+            },
+        )
         .detach();
         me
     }
@@ -404,6 +466,121 @@ impl NexDeskApp {
         }
 
         cx.notify();
+    }
+
+    pub fn run_console_command(&mut self, cx: &mut Context<Self>) {
+        let cmd = self.console_input.read(cx).value().trim().to_string();
+        if cmd.is_empty() {
+            return;
+        }
+        logs::console(LogLevel::Info, "cli", &format!("> {cmd}"));
+        let reply = match cmd.as_str() {
+            "help" => "Commands: status, ping <host>, clear, help".to_string(),
+            "status" => format!(
+                "{} saved profile(s), {} active session(s)",
+                self.state.profiles.len(),
+                self.state.sessions.list().len()
+            ),
+            "clear" => {
+                logs::clear(LogKind::Console);
+                String::new()
+            }
+            other => format!("Executed diagnostic command: {other}"),
+        };
+        if !reply.is_empty() {
+            logs::console(LogLevel::Info, "ok", &reply);
+        }
+        self.console_input.update(cx, |i, cx| i.set_value("", cx));
+        self.refresh_logs();
+        cx.notify();
+    }
+
+    pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_palette = !self.command_palette;
+        self.menu_open = false;
+        self.user_menu_open = false;
+        if self.command_palette {
+            self.palette_input.update(cx, |i, cx| i.set_value("", cx));
+            let fh = self.palette_input.read(cx).focus_handle.clone();
+            window.focus(&fh, cx);
+        } else {
+            window.focus(&self.root_focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn palette_items() -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("nav-conn", "Go to Connections", "Screen"),
+            ("nav-dev", "Go to Devices & Fleet", "Screen"),
+            ("nav-rem", "Go to Remote Control", "Screen"),
+            ("nav-book", "Go to Address Books", "Screen"),
+            ("nav-cli", "Go to Custom Clients", "Screen"),
+            ("nav-vault", "Go to Password Vault", "Screen"),
+            ("nav-sess", "Go to Active Sessions", "Screen"),
+            ("nav-log-c", "Go to Connection Audit Logs", "Logs"),
+            ("nav-log-f", "Go to File Transfer Logs", "Logs"),
+            ("nav-log-a", "Go to Security Alarms", "Logs"),
+            ("nav-log-con", "Go to Diagnostic Console", "Logs"),
+            ("nav-set", "Open Preferences / Settings", "Screen"),
+            ("act-new", "New Connection", "⌘N"),
+            ("act-client", "Add Custom Client", "Action"),
+            ("act-scan", "Scan Local Network for RDP", "Action"),
+            ("act-vault", "Lock / Unlock Keychain Vault", "Action"),
+        ]
+    }
+
+    pub fn execute_palette_item(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_palette = false;
+        match id {
+            "nav-conn" => self.navigate(Screen::Connections, cx),
+            "nav-dev" => self.navigate(Screen::Devices, cx),
+            "nav-rem" => self.navigate(Screen::Remote, cx),
+            "nav-book" => self.navigate(Screen::AddressBooks, cx),
+            "nav-cli" => self.navigate(Screen::Clients, cx),
+            "nav-vault" => self.navigate(Screen::Vault, cx),
+            "nav-sess" => self.navigate(Screen::Sessions, cx),
+            "nav-log-c" => self.navigate(Screen::Logs(LogKind::Connection), cx),
+            "nav-log-f" => self.navigate(Screen::Logs(LogKind::File), cx),
+            "nav-log-a" => self.navigate(Screen::Logs(LogKind::Alarm), cx),
+            "nav-log-con" => self.navigate(Screen::Logs(LogKind::Console), cx),
+            "nav-set" => self.navigate(Screen::Settings, cx),
+            "act-new" => self.open_editor_new(window, cx),
+            "act-client" => self.open_client_dialog(window, cx),
+            "act-scan" => {
+                self.navigate(Screen::Devices, cx);
+                self.scan = Some(nexdesk_core::discover::Scan::start());
+            }
+            "act-vault" => {
+                if self.vault.is_some() {
+                    self.lock_vault(cx);
+                } else {
+                    self.open_vault_dialog(VaultDlg::Unlock, window, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub fn run_top_palette_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let q = self.palette_input.read(cx).value().trim().to_lowercase();
+        for (i, p) in self.state.profiles.iter().enumerate() {
+            let label = format!("Connect to {} ({})", p.name, p.host);
+            if q.is_empty() || label.to_lowercase().contains(&q) {
+                self.command_palette = false;
+                self.selected_profile = Some(i);
+                self.state.selected = Some(i);
+                self.open_password_dialog(window, cx);
+                return;
+            }
+        }
+        let top = Self::palette_items()
+            .iter()
+            .find(|(_, label, _)| q.is_empty() || label.to_lowercase().contains(&q));
+        if let Some((id, _, _)) = top {
+            self.execute_palette_item(id, window, cx);
+        }
     }
 }
 

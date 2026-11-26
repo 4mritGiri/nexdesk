@@ -26,6 +26,18 @@ impl NexDeskApp {
             tier: Tier::Enterprise,
             error: None,
         };
+        for inp in [
+            &form.name,
+            &form.contact,
+            &form.region,
+            &form.host,
+            &form.endpoints,
+        ] {
+            cx.subscribe(inp, |this, _, _: &TextInputEvent, cx| {
+                this.save_client(cx);
+            })
+            .detach();
+        }
         self.client_form = Some(form);
         let focus = name.read(cx).focus_handle.clone();
         window.focus(&focus, cx);

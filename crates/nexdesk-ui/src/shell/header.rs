@@ -103,37 +103,92 @@ pub struct HeaderState {
 
 /// Render the top header bar.
 pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
-    let centre = if h.search_open {
-        div()
-            .flex_1()
-            .h(px(32.))
-            .px_4()
-            .rounded_full()
-            .bg(input_bg())
-            .border_1()
-            .border_color(accent())
-            .flex()
-            .items_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().w_full().child(h.search_input.clone()))
-            .into_any_element()
-    } else {
-        div()
-            .flex_1()
-            .h(px(32.))
-            .px_4()
-            .rounded_full()
-            .bg(panel_2())
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .text_sm()
-            .child(div().text_color(muted()).child("NexDesk"))
-            .child(div().text_color(dim()).child("/"))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(h.title))
-            .into_any_element()
-    };
+    let centre = div()
+        .id("header-search-pill")
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .h(px(32.))
+        .px_4()
+        .rounded_full()
+        .bg(if h.search_open { input_bg() } else { panel_2() })
+        .border_1()
+        .border_color(if h.search_open { accent() } else { border() })
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .text_sm()
+        .when(h.searchable && !h.search_open, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.border_color(border_strong()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _e, w, cx| this.toggle_search(w, cx)))
+        })
+        .when(h.search_open, |d| {
+            d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(7.)).rounded_full().bg(accent()))
+                .child(div().text_color(muted()).child("NexDesk"))
+                .child(div().text_color(dim()).child("/"))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(h.title)),
+        )
+        .when(h.searchable, |d| {
+            d.child(div().w(px(1.)).h(px(14.)).bg(border()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(dim())
+                        .child(ico(
+                            "search",
+                            13.,
+                            if h.search_open { accent() } else { dim() },
+                        ))
+                        .when(h.search_open, |d| {
+                            d.child(div().flex_1().min_w_0().child(h.search_input.clone()))
+                        })
+                        .when(!h.search_open, |d| {
+                            d.child(
+                                div()
+                                    .truncate()
+                                    .child("Filter hosts, IPs, endpoints, or audit logs..."),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("header-k-badge")
+                        .flex_none()
+                        .px(px(6.))
+                        .h(px(20.))
+                        .rounded(px(5.))
+                        .bg(panel())
+                        .border_1()
+                        .border_color(border())
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .text_color(muted())
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _e, w, cx| {
+                            this.toggle_command_palette(w, cx);
+                        }))
+                        .child("⌘K"),
+                )
+        })
+        .into_any_element();
 
     div()
         .id("header")
@@ -200,19 +255,32 @@ pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -
                 )),
         )
         .child(centre)
-        .child(hbtn(
-            "h-search",
-            "search",
-            h.searchable,
-            h.search_open,
-            cx,
-            |this, w, cx| this.toggle_search(w, cx),
-        ))
         .child(
             div()
+                .flex_none()
                 .flex()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .h(px(28.))
+                .rounded_full()
+                .bg(ok_soft())
+                .border_1()
+                .border_color(border())
+                .text_xs()
+                .text_color(ok())
+                .child(ico("shield", 12., ok()))
+                .child("Prod-KTM"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .p(px(2.))
                 .rounded(px(9.))
-                .bg(panel())
+                .bg(panel_2())
+                .border_1()
+                .border_color(border())
                 .child(hbtn(
                     "h-grid",
                     "grid",

@@ -103,6 +103,12 @@ impl NexDeskApp {
             self.remote_msg = "Cancelled. Nothing was connected.".into();
         } else if self.info_dialog.is_some() {
             self.info_dialog = None;
+        } else if self.command_palette {
+            self.command_palette = false;
+        } else if self.user_menu_open {
+            self.user_menu_open = false;
+        } else if self.card_menu.is_some() {
+            self.card_menu = None;
         } else if self.menu_open {
             self.menu_open = false;
         } else if self.password_dialog {
@@ -122,13 +128,24 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    /// Enter on a popup with only an informational purpose closes it. Questions about letting
-    /// someone in are never answered by a stray Enter.
+    /// Enter on a popup with only an informational purpose closes it, and Enter inside a form
+    /// submits that form (just like browser form behavior). Questions about letting someone in
+    /// are never answered by a stray Enter.
     pub(super) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.info_dialog.is_some() {
             self.info_dialog = None;
             window.focus(&self.root_focus, cx);
             cx.notify();
+        } else if self.vault_dialog.is_some() {
+            self.vault_submit(window, cx);
+        } else if self.password_dialog {
+            self.connect_selected(window, cx);
+        } else if self.client_form.is_some() {
+            self.save_client(cx);
+        } else if self.command_palette {
+            self.run_top_palette_command(window, cx);
+        } else if self.editor.is_some() {
+            self.save_editor(cx);
         }
     }
 
