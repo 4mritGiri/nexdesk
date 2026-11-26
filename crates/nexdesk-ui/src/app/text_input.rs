@@ -120,7 +120,7 @@ pub struct TextInput {
 impl TextInput {
     pub fn new(cx: &mut Context<Self>, masked: bool, placeholder: &'static str) -> Self {
         Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             masked,
             placeholder: SharedString::from(placeholder),
             content: String::new(),
@@ -804,6 +804,9 @@ impl Element for TextInputElement {
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .key_context("NexDeskTextInput")
             .track_focus(&self.focus_handle)

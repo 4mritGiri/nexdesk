@@ -8,7 +8,8 @@ use gpui::{
 use crate::{
     app::{NexDeskApp, TextInput, VaultDlg, VaultStatus},
     components::{
-        ico, modal_card, modal_overlay, pref_group, pref_row, toolbar_button_dyn, Button,
+        form_error, ico, modal_card, modal_overlay, pref_group, pref_row, toolbar_button_dyn,
+        Button,
     },
     theme::*,
 };
@@ -238,15 +239,14 @@ pub fn vault_dialog_view(
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let [pw1, pw2, rec] = inputs;
-    let field = |label: &'static str,
-                 icon_name: &'static str,
-                 input: Entity<TextInput>,
-                 cx: &mut Context<NexDeskApp>| {
+
+    // Styled password field matching the reference design
+    let pw_field = |label: &'static str, input: Entity<TextInput>, cx: &mut Context<NexDeskApp>| {
         let handle = input.read(cx).focus_handle.clone();
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_1p5()
             .child(
                 div()
                     .text_xs()
@@ -256,7 +256,7 @@ pub fn vault_dialog_view(
             )
             .child(
                 div()
-                    .h(px(42.))
+                    .h(px(44.))
                     .px_3()
                     .rounded(px(10.))
                     .bg(input_bg())
@@ -269,8 +269,9 @@ pub fn vault_dialog_view(
                     .on_mouse_down(MouseButton::Left, move |_e, window, cx| {
                         window.focus(&handle, cx);
                     })
-                    .child(ico(icon_name, 15., muted()))
-                    .child(div().flex_1().child(input)),
+                    .child(ico("lock", 15., muted()))
+                    .child(div().flex_1().child(input))
+                    .child(ico("eye", 15., dim())),
             )
     };
 
@@ -311,14 +312,45 @@ pub fn vault_dialog_view(
     match kind {
         VaultDlg::Setup | VaultDlg::ChangeMaster => {
             body = body
-                .child(field("MASTER PASSWORD", "lock", pw1, cx))
-                .child(field("CONFIRM PASSWORD", "lock", pw2, cx));
+                .child(pw_field("MASTER PASSWORD", pw1, cx))
+                .child(pw_field("CONFIRM PASSWORD", pw2, cx));
         }
         VaultDlg::Unlock => {
-            body = body.child(field("MASTER PASSWORD", "lock", pw1, cx));
+            body = body.child(pw_field("MASTER PASSWORD", pw1, cx));
         }
         VaultDlg::UseRecovery => {
-            body = body.child(field("RECOVERY KEY", "key", rec, cx));
+            let handle = rec.read(cx).focus_handle.clone();
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted())
+                            .child("RECOVERY KEY"),
+                    )
+                    .child(
+                        div()
+                            .h(px(44.))
+                            .px_3()
+                            .rounded(px(10.))
+                            .bg(input_bg())
+                            .border_1()
+                            .border_color(border_strong())
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor(CursorStyle::IBeam)
+                            .on_mouse_down(MouseButton::Left, move |_e, window, cx| {
+                                window.focus(&handle, cx);
+                            })
+                            .child(ico("key", 15., muted()))
+                            .child(div().flex_1().child(rec)),
+                    ),
+            );
         }
         VaultDlg::ShowRecoveryKey => {
             let key = new_key.clone().unwrap_or_default();
@@ -367,9 +399,10 @@ pub fn vault_dialog_view(
         accent()
     };
 
+    // === New design matching reference ===
     modal_overlay(
-        modal_card(480., popover(), 18.0)
-            // Modern hero header without macOS traffic-light dot
+        modal_card(460., popover(), 20.0)
+            // Header: icon tile + title + subtitle + close X
             .child(
                 div()
                     .flex()
@@ -378,15 +411,15 @@ pub fn vault_dialog_view(
                     .child(
                         div()
                             .flex_none()
-                            .size(px(42.))
-                            .rounded(px(12.))
+                            .size(px(44.))
+                            .rounded(px(13.))
                             .bg(icon_bg_tint)
                             .border_1()
                             .border_color(border_strong())
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(ico(icon_name, 20., icon_fg_tint)),
+                            .child(ico(icon_name, 22., icon_fg_tint)),
                     )
                     .child(
                         div()
@@ -394,10 +427,12 @@ pub fn vault_dialog_view(
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .gap(px(2.))
                             .child(
                                 div()
-                                    .text_lg()
+                                    .text_base()
                                     .font_weight(FontWeight::BOLD)
+                                    .text_color(text())
                                     .truncate()
                                     .child(title),
                             )
@@ -407,6 +442,7 @@ pub fn vault_dialog_view(
                         d.child(
                             div()
                                 .id("vault-dlg-close")
+                                .flex_none()
                                 .size(px(28.))
                                 .rounded(px(8.))
                                 .flex()
@@ -425,41 +461,36 @@ pub fn vault_dialog_view(
                         )
                     }),
             )
+            // Blurb
             .child(div().text_sm().text_color(muted()).child(blurb))
+            // Form body
             .child(body)
-            .when_some(error, |d, e| {
-                d.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(8.))
-                        .bg(danger_soft())
-                        .border_1()
-                        .border_color(danger())
-                        .text_xs()
-                        .text_color(danger())
-                        .child(e),
-                )
-            })
+            // Error banner
+            .when_some(error, |d, e| d.child(form_error(e)))
+            // Footer divider + actions
             .child(div().h(px(1.)).bg(border()))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().flex().gap_2().when(kind == VaultDlg::Unlock, |d| {
-                        d.child(
-                            Button::new("vault-use-recovery", "Use recovery key")
-                                .icon("key")
-                                .on_click(cx.listener(|this, _e, w, cx| {
-                                    this.open_vault_dialog(VaultDlg::UseRecovery, w, cx)
-                                })),
-                        )
-                    }))
+                    .child(
+                        // Left: "Use recovery key" for Unlock variant
+                        div().flex().gap_2().when(kind == VaultDlg::Unlock, |d| {
+                            d.child(
+                                Button::new("vault-use-recovery", "Use recovery key")
+                                    .icon("key")
+                                    .on_click(cx.listener(|this, _e, w, cx| {
+                                        this.open_vault_dialog(VaultDlg::UseRecovery, w, cx)
+                                    })),
+                            )
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
                             .gap_2()
+                            // Skip / Cancel
                             .when(kind != VaultDlg::ShowRecoveryKey, |d| {
                                 d.child(
                                     Button::new(
@@ -481,10 +512,14 @@ pub fn vault_dialog_view(
                                     )),
                                 )
                             })
+                            // Primary submit
                             .child(
-                                Button::new("vault-primary", primary).primary().on_click(
-                                    cx.listener(|this, _e, w, cx| this.vault_submit(w, cx)),
-                                ),
+                                Button::new("vault-primary", primary)
+                                    .icon("lock")
+                                    .primary()
+                                    .on_click(
+                                        cx.listener(|this, _e, w, cx| this.vault_submit(w, cx)),
+                                    ),
                             ),
                     ),
             ),

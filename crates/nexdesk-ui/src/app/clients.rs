@@ -11,6 +11,7 @@ pub struct ClientForm {
     pub(super) host: Entity<TextInput>,
     pub(super) endpoints: Entity<TextInput>,
     pub(super) tier: Tier,
+    pub(super) tier_open: bool,
     pub(super) error: Option<String>,
 }
 
@@ -24,6 +25,7 @@ impl NexDeskApp {
             endpoints: make_input(cx, "3", "3"),
             name: name.clone(),
             tier: Tier::Enterprise,
+            tier_open: false,
             error: None,
         };
         for inp in [
@@ -52,6 +54,14 @@ impl NexDeskApp {
     pub fn set_client_tier(&mut self, tier: Tier, cx: &mut Context<Self>) {
         if let Some(f) = self.client_form.as_mut() {
             f.tier = tier;
+            f.tier_open = false;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_client_tier_menu(&mut self, cx: &mut Context<Self>) {
+        if let Some(f) = self.client_form.as_mut() {
+            f.tier_open = !f.tier_open;
             cx.notify();
         }
     }

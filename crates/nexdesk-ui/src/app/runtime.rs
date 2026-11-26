@@ -88,6 +88,8 @@ pub fn run(engine_path: std::path::PathBuf, connect: Option<String>) {
                 KeyBinding::new("enter", InputSubmit, Some("NexDeskTextInput")),
                 KeyBinding::new("escape", AppEscape, None),
                 KeyBinding::new("enter", AppConfirm, Some("NexDesk")),
+                KeyBinding::new("tab", AppTabNext, Some("NexDesk")),
+                KeyBinding::new("shift-tab", AppTabPrev, Some("NexDesk")),
                 KeyBinding::new("ctrl-k", AppCommandPalette, None),
                 KeyBinding::new("cmd-k", AppCommandPalette, None),
             ]);

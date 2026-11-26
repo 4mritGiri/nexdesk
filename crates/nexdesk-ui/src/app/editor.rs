@@ -61,7 +61,7 @@ impl NexDeskApp {
         );
         let width = make_input(cx, "1920", &p.width.to_string());
         let height = make_input(cx, "1080", &p.height.to_string());
-        let first = host.read(cx).focus_handle.clone();
+        let first = name.read(cx).focus_handle.clone();
         for input in [
             &name, &host, &user, &domain, &pre_cmd, &post_cmd, &width, &height,
         ] {
@@ -86,6 +86,8 @@ impl NexDeskApp {
             clipboard: p.clipboard,
             fullscreen: p.fullscreen,
             speed: p.speed,
+            open_dropdown: None,
+            advanced: false,
             error: None,
         });
         window.focus(&first, cx);
@@ -115,6 +117,14 @@ impl NexDeskApp {
             self.cancel_password_dialog(window, cx);
         } else if self.client_form.is_some() {
             self.client_form = None;
+        } else if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.open_dropdown.is_some())
+        {
+            if let Some(ed) = self.editor.as_mut() {
+                ed.open_dropdown = None;
+            }
         } else if self.editor.is_some() {
             self.editor = None;
         } else if self.vault_dialog.is_some()
@@ -164,6 +174,43 @@ impl NexDeskApp {
                 "speed-slow" => ed.speed = Speed::Slow,
                 _ => {}
             }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_editor_dropdown(&mut self, which: &'static str, cx: &mut Context<Self>) {
+        if let Some(ed) = self.editor.as_mut() {
+            ed.open_dropdown = if ed.open_dropdown == Some(which) {
+                None
+            } else {
+                Some(which)
+            };
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_editor_resolution(&mut self, w: u16, h: u16, cx: &mut Context<Self>) {
+        if let Some(ed) = self.editor.as_mut() {
+            let ws = w.to_string();
+            let hs = h.to_string();
+            ed.width.update(cx, |i, cx| i.set_value(&ws, cx));
+            ed.height.update(cx, |i, cx| i.set_value(&hs, cx));
+            ed.open_dropdown = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_editor_speed(&mut self, speed: Speed, cx: &mut Context<Self>) {
+        if let Some(ed) = self.editor.as_mut() {
+            ed.speed = speed;
+            ed.open_dropdown = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_editor_advanced(&mut self, cx: &mut Context<Self>) {
+        if let Some(ed) = self.editor.as_mut() {
+            ed.advanced = !ed.advanced;
         }
         cx.notify();
     }

@@ -62,7 +62,16 @@ use nexdesk_core::{
     vault::{KdfParams, Vault, VaultError},
 };
 
-gpui::actions!(nexdesk_app, [AppEscape, AppConfirm, AppCommandPalette]);
+gpui::actions!(
+    nexdesk_app,
+    [
+        AppEscape,
+        AppConfirm,
+        AppCommandPalette,
+        AppTabNext,
+        AppTabPrev
+    ]
+);
 
 pub struct NexDeskApp {
     pub state: ManagerState,
@@ -197,6 +206,8 @@ pub struct Editor {
     clipboard: bool,
     fullscreen: bool,
     speed: Speed,
+    open_dropdown: Option<&'static str>,
+    advanced: bool,
     error: Option<String>,
 }
 

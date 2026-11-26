@@ -1,6 +1,10 @@
 //! Modal dialogs: shortcuts, about, password prompt and connection editor.
 
 use super::*;
+use crate::components::{
+    form_checkbox, form_error, form_field, form_footer, form_modal, form_row, form_select,
+    form_select_option,
+};
 
 pub(super) fn shortcut_sections() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
     vec![
@@ -266,281 +270,272 @@ pub(super) fn password_dialog(
 // Connection editor dialog
 // ============================================================================
 
-fn field_row(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .child(div().w(px(120.)).text_sm().text_color(muted()).child(label))
-        .child(
-            div()
-                .flex_1()
-                .p_2()
-                .rounded(px(8.))
-                .bg(input_bg())
-                .child(input),
-        )
-}
-
-fn checkbox_row(
-    id: &'static str,
-    label: &'static str,
-    checked: bool,
-    cx: &mut Context<NexDeskApp>,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_2()
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _event, _window, cx| {
-            this.toggle_editor_flag(id, cx);
-        }))
-        .child(
-            div()
-                .w(px(18.))
-                .h(px(18.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(if checked { accent() } else { hover() })
-                .bg(if checked { accent() } else { input_bg() })
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(on_accent())
-                .child(if checked { "✓" } else { "" }),
-        )
-        .child(div().text_sm().child(label))
-}
-
-/// Segmented control: LAN / Balanced / Slow network.
-fn speed_row(current: Speed, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
-    let seg =
-        |id: &'static str, label: &'static str, which: Speed, cx: &mut Context<NexDeskApp>| {
-            let on = current == which;
-            div()
-                .id(id)
-                .px_4()
-                .h(px(30.))
-                .flex()
-                .items_center()
-                .text_sm()
-                .rounded(px(7.))
-                .bg(if on { accent() } else { panel_2() })
-                .text_color(if on { on_accent() } else { text() })
-                .cursor_pointer()
-                .when(!on, |d| d.hover(|s| s.bg(hover())))
-                .on_click(cx.listener(move |this, _e, _w, cx| this.toggle_editor_flag(id, cx)))
-                .child(label)
-        };
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w(px(120.))
-                .text_sm()
-                .text_color(muted())
-                .child("Connection speed"),
-        )
-        .child(
-            div()
-                .flex()
-                .gap_1()
-                .child(seg("speed-lan", "LAN", Speed::Lan, cx))
-                .child(seg("speed-balanced", "Balanced", Speed::Balanced, cx))
-                .child(seg("speed-slow", "Slow network", Speed::Slow, cx)),
-        )
-}
+const RES_PRESETS: [(u16, u16, &str); 4] = [
+    (1920, 1080, "1920×1080"),
+    (2560, 1440, "2560×1440"),
+    (1600, 900, "1600×900"),
+    (1280, 720, "1280×720"),
+];
 
 pub(super) fn editor_dialog(ed: &Editor, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
     let title = if ed.original.is_some() {
-        "Edit connection"
+        "Edit Remote Connection"
     } else {
-        "New connection"
+        "New Remote Connection"
     };
 
-    modal_overlay(
-        modal_card(580., panel(), 12.0)
-            .child(popup_header(
-                580.,
-                popup_close("pc-editor", cx, |this, _w, cx| this.cancel_editor(cx)),
-                None,
-                title,
-            ))
-            .child(field_row("Computer", ed.host.clone()))
-            .child(field_row("User name", ed.user.clone()))
-            .child(field_row("Domain", ed.domain.clone()))
-            .child(field_row("Display name", ed.name.clone()))
-            .child(field_row("Before connect", ed.pre_cmd.clone()))
-            .child(field_row("After disconnect", ed.post_cmd.clone()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(px(120.))
-                            .text_sm()
-                            .text_color(muted())
-                            .child("Desktop size"),
-                    )
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .p_2()
-                            .rounded(px(8.))
-                            .bg(input_bg())
-                            .child(ed.width.clone()),
-                    )
-                    .child(div().text_color(muted()).child("×"))
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .p_2()
-                            .rounded(px(8.))
-                            .bg(input_bg())
-                            .child(ed.height.clone()),
-                    ),
+    let w_val = ed.width.read(cx).value().trim().to_string();
+    let h_val = ed.height.read(cx).value().trim().to_string();
+    let res_label = if w_val.is_empty() || h_val.is_empty() {
+        "1920×1080".to_string()
+    } else {
+        format!("{w_val}×{h_val}")
+    };
+
+    let res_options: Vec<gpui::AnyElement> = RES_PRESETS
+        .iter()
+        .map(|&(w, h, label)| {
+            let selected = w_val == w.to_string() && h_val == h.to_string();
+            form_select_option(
+                format!("res-{w}x{h}"),
+                label,
+                selected,
+                Box::new(cx.listener(move |this, _e, _w, cx| {
+                    this.set_editor_resolution(w, h, cx);
+                })),
             )
-            .child(speed_row(ed.speed, cx))
-            .child(
+        })
+        .collect();
+
+    let speed_options: Vec<gpui::AnyElement> = [Speed::Lan, Speed::Balanced, Speed::Slow]
+        .into_iter()
+        .map(|sp| {
+            form_select_option(
+                format!("speed-{sp:?}"),
+                sp.label(),
+                ed.speed == sp,
+                Box::new(cx.listener(move |this, _e, _w, cx| {
+                    this.set_editor_speed(sp, cx);
+                })),
+            )
+        })
+        .collect();
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_3p5()
+        .child(
+            form_row()
+                .child(form_field("Display Name", ed.name.clone()))
+                .child(
+                    form_field("Domain (optional)", ed.domain.clone())
+                        .flex_none()
+                        .w(px(170.)),
+                ),
+        )
+        .child(
+            form_row()
+                .child(form_field("Host / IP Address", ed.host.clone()))
+                .child(form_field("Username", ed.user.clone())),
+        )
+        .child(
+            form_row()
+                .child(form_select(
+                    "ed-proto",
+                    "Protocol",
+                    "RDP",
+                    false,
+                    Box::new(|_e, _w, _cx| {}),
+                    vec![],
+                ))
+                .child(form_select(
+                    "ed-res",
+                    "Resolution",
+                    res_label,
+                    ed.open_dropdown == Some("res"),
+                    Box::new(cx.listener(|this, _e, _w, cx| {
+                        this.toggle_editor_dropdown("res", cx);
+                    })),
+                    res_options,
+                ))
+                .child(form_select(
+                    "ed-speed",
+                    "Quality",
+                    ed.speed.label(),
+                    ed.open_dropdown == Some("speed"),
+                    Box::new(cx.listener(|this, _e, _w, cx| {
+                        this.toggle_editor_dropdown("speed", cx);
+                    })),
+                    speed_options,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .pt_1()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_4()
+                        .child(form_checkbox(
+                            "clipboard",
+                            "Redirect clipboard",
+                            ed.clipboard,
+                            Box::new(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_editor_flag("clipboard", cx);
+                            })),
+                        ))
+                        .child(form_checkbox(
+                            "fullscreen",
+                            "Start in full screen",
+                            ed.fullscreen,
+                            Box::new(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_editor_flag("fullscreen", cx);
+                            })),
+                        )),
+                )
+                .child(
+                    div()
+                        .id("ed-advanced-toggle")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(muted())
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(text()))
+                        .on_click(cx.listener(|this, _e, _w, cx| {
+                            this.toggle_editor_advanced(cx);
+                        }))
+                        .child(if ed.advanced {
+                            "Hide advanced"
+                        } else {
+                            "Advanced"
+                        })
+                        .child(ico(
+                            if ed.advanced {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            12.,
+                            muted(),
+                        )),
+                ),
+        )
+        .when(ed.advanced, |d| {
+            d.child(
                 div()
-                    .mt_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(border())
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(checkbox_row(
-                        "clipboard",
-                        "Redirect clipboard",
-                        ed.clipboard,
-                        cx,
-                    ))
-                    .child(checkbox_row(
-                        "fullscreen",
-                        "Start in full screen",
-                        ed.fullscreen,
-                        cx,
-                    )),
-            )
-            .when_some(ed.error.clone(), |element, error| {
-                element.child(div().text_sm().text_color(danger()).child(error))
-            })
-            .child(
-                div()
-                    .mt_2()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
+                    .gap_3()
                     .child(
-                        div()
-                            .id("editor-cancel")
-                            .px_4()
-                            .py_2()
-                            .rounded(px(8.))
-                            .bg(panel_2())
-                            .hover(|s| s.bg(hover()))
-                            .text_color(text())
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.cancel_editor(cx);
-                            }))
-                            .child("Cancel"),
+                        form_row()
+                            .child(form_field("Custom Width", ed.width.clone()))
+                            .child(form_field("Custom Height", ed.height.clone())),
                     )
                     .child(
-                        div()
-                            .id("editor-save")
-                            .px_4()
-                            .py_2()
-                            .rounded(px(8.))
-                            .bg(accent())
-                            .hover(|s| s.bg(accent_hover()))
-                            .text_color(on_accent())
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.save_editor(cx);
-                            }))
-                            .child("Save"),
+                        form_row()
+                            .child(form_field("Before connect", ed.pre_cmd.clone()))
+                            .child(form_field("After disconnect", ed.post_cmd.clone())),
                     ),
-            ),
-    )
+            )
+        })
+        .when_some(ed.error.clone(), |d, err| d.child(form_error(err)));
+
+    modal_overlay(form_modal(
+        "editor-modal",
+        520.,
+        "monitor",
+        title,
+        Box::new(cx.listener(|this, _e, _w, cx| this.cancel_editor(cx))),
+        body,
+        form_footer(
+            "editor",
+            "Save Profile",
+            |this, _w, cx| this.cancel_editor(cx),
+            |this, _w, cx| this.save_editor(cx),
+            cx,
+        ),
+    ))
 }
 
 // ============================================================================
-// Password input state
+// Custom Client form dialog
 // ============================================================================
 
-/// "Add client" dialog.
+/// "Add client" dialog using shared reusable form components.
 pub(super) fn client_dialog(
     f: &super::ClientForm,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
-    let tiers = nexdesk_core::clients::Tier::ALL.map(|t| {
-        let active = f.tier == t;
-        div()
-            .id(SharedString::from(format!("tier-{}", t.label())))
-            .px_3()
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .rounded(px(8.))
-            .text_sm()
-            .cursor_pointer()
-            .bg(if active { accent() } else { panel_2() })
-            .text_color(if active { on_accent() } else { text() })
-            .on_click(cx.listener(move |this, _e, _w, cx| this.set_client_tier(t, cx)))
-            .child(t.label())
-    });
-    modal_overlay(
-        modal_card(540., panel(), 12.)
-            .child(popup_header(
-                540.,
-                popup_close("pc-client", cx, |this, _w, cx| this.close_client_dialog(cx)),
-                Some("briefcase"),
-                "Add custom client",
-            ))
-            .child(field_row("Client name", f.name.clone()))
-            .child(field_row("Contact", f.contact.clone()))
-            .child(field_row("Region", f.region.clone()))
-            .child(field_row("Primary host", f.host.clone()))
-            .child(field_row("Endpoints", f.endpoints.clone()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(px(120.))
-                            .text_sm()
-                            .text_color(muted())
-                            .child("SLA tier"),
-                    )
-                    .child(div().flex().gap_2().children(tiers)),
+    let tier_options: Vec<gpui::AnyElement> = nexdesk_core::clients::Tier::ALL
+        .into_iter()
+        .map(|t| {
+            form_select_option(
+                format!("tier-{}", t.label()),
+                t.label(),
+                f.tier == t,
+                Box::new(cx.listener(move |this, _e, _w, cx| this.set_client_tier(t, cx))),
             )
-            .when_some(f.error.clone(), |d, e| {
-                d.child(div().text_sm().text_color(danger()).child(e))
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("client-cancel", "Cancel")
-                            .height(36.)
-                            .on_click(cx.listener(|this, _e, _w, cx| this.close_client_dialog(cx))),
-                    )
-                    .child(
-                        Button::new("client-save", "Save client")
-                            .primary()
-                            .height(36.)
-                            .on_click(cx.listener(|this, _e, _w, cx| this.save_client(cx))),
-                    ),
-            ),
-    )
+        })
+        .collect();
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_3p5()
+        .child(
+            form_row()
+                .child(form_field("Client Name", f.name.clone()))
+                .child(form_select(
+                    "client-tier",
+                    "SLA Tier",
+                    f.tier.label(),
+                    f.tier_open,
+                    Box::new(cx.listener(|this, _e, _w, cx| this.toggle_client_tier_menu(cx))),
+                    tier_options,
+                )),
+        )
+        .child(
+            form_row()
+                .child(form_field("Primary Contact", f.contact.clone()))
+                .child(form_field("Region", f.region.clone())),
+        )
+        .child(
+            form_row()
+                .child(form_field("Primary Host", f.host.clone()))
+                .child(
+                    form_field("Endpoints", f.endpoints.clone())
+                        .flex_none()
+                        .w(px(120.)),
+                ),
+        )
+        .when_some(f.error.clone(), |d, e| d.child(form_error(e)));
+
+    modal_overlay(form_modal(
+        "client-modal",
+        520.,
+        "briefcase",
+        "Add Custom Client",
+        Box::new(cx.listener(|this, _e, _w, cx| this.close_client_dialog(cx))),
+        body,
+        form_footer(
+            "client",
+            "Save Client",
+            |this, _w, cx| this.close_client_dialog(cx),
+            |this, _w, cx| this.save_client(cx),
+            cx,
+        ),
+    ))
 }
