@@ -60,7 +60,10 @@ icons!(
     "sliders",
     "eye",
     "clipboard",
-    "wifi"
+    "wifi",
+    "briefcase",
+    "key",
+    "lock"
 );
 
 impl AssetSource for Assets {

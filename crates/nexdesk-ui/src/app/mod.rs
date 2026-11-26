@@ -1,0 +1,412 @@
+//! Application root: state of the manager window and its navigation.
+//! Feature code lives in the sibling modules (`vault`, `remote`, `editor`, `connect`, ...).
+
+mod clients;
+mod connect;
+mod dialogs;
+mod editor;
+mod remote;
+mod render;
+mod runtime;
+mod text_input;
+mod vault;
+
+pub use clients::ClientForm;
+pub use runtime::run;
+pub use text_input::{TextInput, TextInputEvent};
+
+use std::ops::Range;
+
+use crate::{
+    components::{
+        ico, keys, modal_card, modal_overlay, page_header, popup_header, toolbar_button_dyn, Button,
+    },
+    navigation::{Navigation, Screen},
+    screens::{
+        books::books_view,
+        clients::clients_view,
+        connections::connection_view,
+        devices::devices_view,
+        logs::logs_view,
+        remote::{remote_dialog, remote_view},
+        sessions::session_view,
+        settings::{settings_view, vault_dialog_view},
+        vault::vault_view,
+    },
+    shell::{
+        header::{header_view, popup_close, HeaderState},
+        sidebar::{sidebar_view, Counts, SidebarState},
+    },
+    state::ManagerState,
+    theme::*,
+};
+// Text-input types are used by every dialog; keep them in scope for the child modules.
+use self::text_input::*;
+
+use gpui::{
+    div, fill, prelude::*, px, relative, rgba, size, App, Bounds, ClipboardItem, Context,
+    CursorStyle, Decorations, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, FontWeight, GlobalElementId, KeyBinding, LayoutId, MouseButton, PaintQuad, Pixels,
+    Point, Render, ResizeEdge, ShapedLine, SharedString, Style, TextRun, UTF16Selection, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions,
+};
+
+use gpui_platform::application;
+use nexdesk_core::{
+    books::AddressBooks,
+    clients::Clients,
+    credentials::Secret,
+    logs::{self, Kind as LogKind, Level as LogLevel},
+    profiles::{file_stem_for, Profile, Speed},
+    settings::Settings,
+    vault::{KdfParams, Vault, VaultError},
+};
+
+gpui::actions!(nexdesk_app, [AppEscape, AppConfirm]);
+
+pub struct NexDeskApp {
+    pub state: ManagerState,
+    pub nav: Navigation,
+    pub form: Profile,
+
+    pub selected_profile: Option<usize>,
+
+    pub password_dialog: bool,
+    pub password_input: Entity<TextInput>,
+    pub password_error: Option<String>,
+
+    /// Open "New / Edit connection" dialog, if any.
+    pub editor: Option<Editor>,
+    /// Index awaiting a second click on Delete (confirmation).
+    pub pending_delete: Option<usize>,
+
+    /// Sidebar shows icons only.
+    pub sidebar_collapsed: bool,
+    /// Connections as tiles (true) or as a list (false).
+    pub grid_view: bool,
+    history: Vec<Screen>,
+    hist_pos: usize,
+    pub search_open: bool,
+    pub search_input: Entity<TextInput>,
+
+    // logs / devices / address books
+    pub logs_open: bool,
+    log_entries: Vec<logs::Entry>,
+    conn_log: Vec<logs::Entry>,
+    log_loaded: Option<std::time::Instant>,
+    pub confirm_clear: bool,
+    pub books: AddressBooks,
+    pub book_sel: Option<usize>,
+    pub book_input: Entity<TextInput>,
+
+    // custom clients
+    pub clients: Clients,
+    pub client_form: Option<ClientForm>,
+    pub client_filter: usize,
+    pub pending_client_delete: Option<String>,
+
+    pub prefs: Settings,
+    pub menu_open: bool,
+    info_dialog: Option<InfoDialog>,
+
+    // password vault
+    vault: Option<Vault>,
+    vault_dialog: Option<VaultDlg>,
+    vault_pw1: Entity<TextInput>,
+    vault_pw2: Entity<TextInput>,
+    vault_rec: Entity<TextInput>,
+    vault_error: Option<String>,
+    /// Recovery key to display once after creating the vault.
+    vault_new_key: Option<String>,
+    save_pw: bool,
+    confirm_wipe: bool,
+    /// Network scan for computers with RDP enabled (Devices page).
+    pub scan: Option<nexdesk_core::discover::Scan>,
+
+    // Remote Control (NexDesk peer protocol)
+    remote_addr: Entity<TextInput>,
+    remote_probe: Option<(String, std::sync::mpsc::Receiver<Result<String, String>>)>,
+    /// Agent address and the fingerprint the user is asked to trust.
+    remote_trust: Option<(String, String)>,
+    remote_msg: String,
+    agent: Option<nexdesk_peer::control::Agent>,
+    agent_fp: Option<String>,
+    relay_input: Entity<TextInput>,
+    agent_id: Option<String>,
+    relay_status: String,
+    /// Relay used by the connection attempt in progress (ID connections only).
+    pending_relay: Option<String>,
+    agent_request: Option<String>,
+    /// The connected viewer wants to send files: (count, bytes, first name).
+    files_request: Option<(u32, u64, String)>,
+    chat_log: Vec<(bool, String)>,
+    chat_input: Entity<TextInput>,
+    pub share_view_only: bool,
+    pub share_clipboard: bool,
+    /// Show the relay server and sharing options on the Remote Control page.
+    pub remote_adv: bool,
+    viewers: Vec<std::process::Child>,
+    /// Focus anchor for the window itself, so Esc/Enter work when no text field has focus.
+    root_focus: FocusHandle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VaultDlg {
+    Setup,
+    Unlock,
+    UseRecovery,
+    ChangeMaster,
+    ShowRecoveryKey,
+}
+
+/// What the Preferences page needs to know about the vault.
+#[derive(Clone, Copy)]
+pub struct VaultStatus {
+    pub exists: bool,
+    pub unlocked: bool,
+    pub count: usize,
+    pub confirm_wipe: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InfoDialog {
+    Shortcuts,
+    About,
+}
+
+/// State of the connection editor dialog.
+pub struct Editor {
+    /// Name of the profile being edited (`None` = creating a new one).
+    original: Option<String>,
+    name: Entity<TextInput>,
+    host: Entity<TextInput>,
+    user: Entity<TextInput>,
+    domain: Entity<TextInput>,
+    pre_cmd: Entity<TextInput>,
+    post_cmd: Entity<TextInput>,
+    width: Entity<TextInput>,
+    height: Entity<TextInput>,
+    clipboard: bool,
+    fullscreen: bool,
+    speed: Speed,
+    error: Option<String>,
+}
+
+fn make_input(
+    cx: &mut Context<NexDeskApp>,
+    placeholder: &'static str,
+    value: &str,
+) -> Entity<TextInput> {
+    let input = cx.new(|cx| TextInput::new(cx, false, placeholder));
+    input.update(cx, |i, cx| i.set_value(value, cx));
+    input
+}
+
+impl NexDeskApp {
+    pub fn new(
+        engine_path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let password_input = cx.new(|cx| TextInput::new(cx, true, "Password"));
+        let search_input = cx.new(|cx| TextInput::new(cx, false, "Search"));
+        let book_input = cx.new(|cx| TextInput::new(cx, false, "New address book"));
+        let vault_pw1 = cx.new(|cx| TextInput::new(cx, true, "Master password"));
+        let vault_pw2 = cx.new(|cx| TextInput::new(cx, true, "Repeat master password"));
+        let vault_rec = cx.new(|cx| TextInput::new(cx, false, "XXXX-XXXX-XXXX-..."));
+        // Re-render the list while typing in the search box.
+        cx.observe(&search_input, |_, _, cx| cx.notify()).detach();
+
+        let prefs = Settings::load();
+        crate::theme::set_theme(prefs.theme);
+        let vault_exists = nexdesk_core::vault::default_path()
+            .map(|p| Vault::exists(&p))
+            .unwrap_or(false);
+        let mut me = Self {
+            state: ManagerState::load(engine_path),
+            nav: Navigation::default(),
+            form: Profile::default(),
+            selected_profile: None,
+            password_dialog: false,
+            password_input,
+            password_error: None,
+            editor: None,
+            pending_delete: None,
+            sidebar_collapsed: prefs.sidebar_collapsed,
+            grid_view: prefs.grid_view,
+            history: vec![Screen::Connections],
+            hist_pos: 0,
+            search_open: false,
+            search_input,
+            logs_open: true,
+            log_entries: Vec::new(),
+            conn_log: Vec::new(),
+            log_loaded: None,
+            confirm_clear: false,
+            books: nexdesk_core::books::default_path()
+                .map(|p| AddressBooks::load(&p))
+                .unwrap_or_else(AddressBooks::in_memory),
+            book_sel: None,
+            book_input,
+            clients: nexdesk_core::clients::default_path()
+                .map(|p| Clients::load(&p))
+                .unwrap_or_else(Clients::in_memory),
+            client_form: None,
+            client_filter: 0,
+            pending_client_delete: None,
+            prefs,
+            menu_open: false,
+            info_dialog: None,
+            vault: None,
+            vault_dialog: None,
+            vault_pw1,
+            vault_pw2,
+            vault_rec,
+            vault_error: None,
+            vault_new_key: None,
+            save_pw: false,
+            confirm_wipe: false,
+            scan: None,
+            remote_addr: make_input(cx, "Address (192.168.1.20) or 9-digit ID", ""),
+            remote_probe: None,
+            remote_trust: None,
+            remote_msg: String::new(),
+            agent: None,
+            agent_fp: None,
+            relay_input: make_input(
+                cx,
+                "relay.example.com:21117",
+                &nexdesk_peer::store::default_dir()
+                    .and_then(|d| nexdesk_peer::store::load_relay(&d))
+                    .unwrap_or_default(),
+            ),
+            agent_id: None,
+            relay_status: String::new(),
+            pending_relay: None,
+            agent_request: None,
+            files_request: None,
+            chat_log: Vec::new(),
+            chat_input: make_input(cx, "Message to the person connected", ""),
+            share_view_only: false,
+            share_clipboard: true,
+            remote_adv: false,
+            viewers: Vec::new(),
+            root_focus: cx.focus_handle(),
+        };
+        if vault_exists {
+            me.open_vault_dialog(VaultDlg::Unlock, window, cx);
+        } else {
+            window.focus(&me.root_focus, cx); // so Esc and Enter reach the window even before anything is clicked
+        }
+        // Enter inside a field does what its button does.
+        let (a, c, p) = (
+            me.remote_addr.clone(),
+            me.chat_input.clone(),
+            me.password_input.clone(),
+        );
+        cx.subscribe(&a, |this, _, _: &TextInputEvent, cx| {
+            this.remote_connect(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&c, |this, _, _: &TextInputEvent, cx| {
+            this.send_chat(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&p, window, |this, _, _: &TextInputEvent, window, cx| {
+            if this.password_dialog {
+                this.connect_selected(window, cx);
+            }
+        })
+        .detach();
+        me
+    }
+
+    /// Change a preference, save it and apply it immediately.
+    pub fn update_settings(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.prefs);
+        crate::theme::set_theme(self.prefs.theme);
+        if let Err(e) = self.prefs.save() {
+            self.state.status = format!("Could not save preferences: {e}");
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+
+    pub fn refresh_logs(&mut self) {
+        self.conn_log = logs::read_tail(LogKind::Connection, 2000);
+        if let Screen::Logs(kind) = self.nav.screen {
+            self.log_entries = if kind == LogKind::Connection {
+                self.conn_log.iter().take(500).cloned().collect()
+            } else {
+                logs::read_tail(kind, 500)
+            };
+        }
+        self.log_loaded = Some(std::time::Instant::now());
+    }
+
+    // ------------------------------------------------------------------
+    // Navigation (back / forward like a file manager)
+    // ------------------------------------------------------------------
+
+    pub fn navigate(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if self.nav.screen != screen {
+            self.history.truncate(self.hist_pos + 1);
+            self.history.push(screen);
+            self.hist_pos = self.history.len() - 1;
+            self.nav.screen = screen;
+        }
+        self.confirm_clear = false;
+        self.refresh_logs();
+        cx.notify();
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if self.hist_pos > 0 {
+            self.hist_pos -= 1;
+            self.nav.screen = self.history[self.hist_pos];
+            cx.notify();
+        }
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if self.hist_pos + 1 < self.history.len() {
+            self.hist_pos += 1;
+            self.nav.screen = self.history[self.hist_pos];
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = !self.search_open;
+        if self.search_open {
+            let fh = self.search_input.read(cx).focus_handle.clone();
+            window.focus(&fh, cx);
+        } else {
+            self.search_input.update(cx, |i, cx| i.set_value("", cx));
+        }
+        cx.notify();
+    }
+
+    pub fn disconnect_session(&mut self, id: u64, cx: &mut Context<Self>) {
+        match self.state.sessions.disconnect(id) {
+            Ok(_) => {
+                self.state.status = format!("Disconnect requested for session #{id}.");
+
+                self.state.sessions.remove_finished();
+            }
+
+            Err(error) => {
+                self.state.status = error.to_string();
+            }
+        }
+
+        cx.notify();
+    }
+}
+
+// ============================================================================
+// Main render
+// ============================================================================

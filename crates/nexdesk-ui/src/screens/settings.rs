@@ -6,8 +6,10 @@ use gpui::{
 
 use crate::{
     app::{NexDeskApp, TextInput, VaultDlg, VaultStatus},
-    header::popup_close,
-    primitives::{popup_header, pref_group, pref_row, toolbar_button_dyn},
+    components::{
+        modal_card, modal_overlay, popup_header, pref_group, pref_row, toolbar_button_dyn,
+    },
+    shell::header::popup_close,
     theme::*,
 };
 use gpui::prelude::*;
@@ -294,103 +296,85 @@ pub fn vault_dialog_view(
         VaultDlg::ChangeMaster => "Change password",
         VaultDlg::ShowRecoveryKey => "I have saved the key",
     };
-    div()
-        .absolute()
-        .inset_0()
-        .occlude() // nothing behind the popup may react to the mouse
-        .bg(scrim())
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .w(px(520.))
-                .p_6()
-                .rounded(px(16.))
-                .bg(popover())
-                .border_1()
-                .border_color(border())
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(popup_header(
-                    520.,
-                    div().when(kind != VaultDlg::ShowRecoveryKey, |d| {
-                        // The recovery key must be acknowledged, so that popup has no close dot.
-                        d.child(popup_close("pc-vault", cx, move |this, w, cx| {
-                            if kind == VaultDlg::UseRecovery && vault_exists {
-                                this.open_vault_dialog(VaultDlg::Unlock, w, cx)
-                            } else {
-                                this.close_vault_dialog(cx)
-                            }
-                        }))
-                    }),
-                    Some("shield"),
-                    title,
-                ))
-                .child(div().text_sm().text_color(muted()).child(blurb))
-                .child(body)
-                .when_some(error, |d, e| {
-                    d.child(div().text_sm().text_color(danger()).child(e))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().flex().gap_2().when(kind == VaultDlg::Unlock, |d| {
-                            d.child(toolbar_button_dyn(
-                                "vault-use-recovery".into(),
-                                "Use recovery key",
-                                true,
-                                cx.listener(|this, _e, w, cx| {
-                                    this.open_vault_dialog(VaultDlg::UseRecovery, w, cx)
-                                }),
-                            ))
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .when(kind != VaultDlg::ShowRecoveryKey, |d| {
-                                    d.child(toolbar_button_dyn(
-                                        "vault-cancel".into(),
-                                        if kind == VaultDlg::Unlock {
-                                            "Skip"
+    modal_overlay(
+        modal_card(520., popover(), 16.0)
+            .child(popup_header(
+                520.,
+                div().when(kind != VaultDlg::ShowRecoveryKey, |d| {
+                    // The recovery key must be acknowledged, so that popup has no close dot.
+                    d.child(popup_close("pc-vault", cx, move |this, w, cx| {
+                        if kind == VaultDlg::UseRecovery && vault_exists {
+                            this.open_vault_dialog(VaultDlg::Unlock, w, cx)
+                        } else {
+                            this.close_vault_dialog(cx)
+                        }
+                    }))
+                }),
+                Some("shield"),
+                title,
+            ))
+            .child(div().text_sm().text_color(muted()).child(blurb))
+            .child(body)
+            .when_some(error, |d, e| {
+                d.child(div().text_sm().text_color(danger()).child(e))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().flex().gap_2().when(kind == VaultDlg::Unlock, |d| {
+                        d.child(toolbar_button_dyn(
+                            "vault-use-recovery".into(),
+                            "Use recovery key",
+                            true,
+                            cx.listener(|this, _e, w, cx| {
+                                this.open_vault_dialog(VaultDlg::UseRecovery, w, cx)
+                            }),
+                        ))
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .when(kind != VaultDlg::ShowRecoveryKey, |d| {
+                                d.child(toolbar_button_dyn(
+                                    "vault-cancel".into(),
+                                    if kind == VaultDlg::Unlock {
+                                        "Skip"
+                                    } else {
+                                        "Cancel"
+                                    },
+                                    true,
+                                    cx.listener(move |this, _e, w, cx| {
+                                        if kind == VaultDlg::UseRecovery && vault_exists {
+                                            this.open_vault_dialog(VaultDlg::Unlock, w, cx)
                                         } else {
-                                            "Cancel"
-                                        },
-                                        true,
-                                        cx.listener(move |this, _e, w, cx| {
-                                            if kind == VaultDlg::UseRecovery && vault_exists {
-                                                this.open_vault_dialog(VaultDlg::Unlock, w, cx)
-                                            } else {
-                                                this.close_vault_dialog(cx)
-                                            }
-                                        }),
-                                    ))
-                                })
-                                .child(
-                                    div()
-                                        .id("vault-primary")
-                                        .px_5()
-                                        .h(px(34.))
-                                        .flex()
-                                        .items_center()
-                                        .rounded(px(8.))
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .bg(accent())
-                                        .text_color(on_accent())
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(accent_hover()))
-                                        .on_click(
-                                            cx.listener(|this, _e, w, cx| this.vault_submit(w, cx)),
-                                        )
-                                        .child(primary),
-                                ),
-                        ),
-                ),
-        )
+                                            this.close_vault_dialog(cx)
+                                        }
+                                    }),
+                                ))
+                            })
+                            .child(
+                                div()
+                                    .id("vault-primary")
+                                    .px_5()
+                                    .h(px(34.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(8.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(accent())
+                                    .text_color(on_accent())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(accent_hover()))
+                                    .on_click(
+                                        cx.listener(|this, _e, w, cx| this.vault_submit(w, cx)),
+                                    )
+                                    .child(primary),
+                            ),
+                    ),
+            ),
+    )
 }

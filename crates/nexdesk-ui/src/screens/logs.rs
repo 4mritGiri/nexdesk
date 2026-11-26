@@ -2,9 +2,36 @@
 
 use gpui::{div, px, Context, FontWeight, IntoElement};
 
-use crate::{app::NexDeskApp, navigation::Screen, primitives::toolbar_button_dyn, theme::*};
+use crate::{
+    app::NexDeskApp,
+    components::{card, page_header, toolbar_button_dyn},
+    navigation::Screen,
+    theme::*,
+};
 use gpui::prelude::*;
 use nexdesk_core::logs::{self, Kind as LogKind, Level as LogLevel};
+
+/// Page title and description of each log kind.
+fn heading(kind: LogKind) -> (&'static str, &'static str) {
+    match kind {
+        LogKind::Connection => (
+            "Connection Audit Logs",
+            "Session initiation, authentication and teardown records.",
+        ),
+        LogKind::File => (
+            "File Transfer Logs",
+            "Files copied between this computer and remote desktops.",
+        ),
+        LogKind::Alarm => (
+            "Security Alarms",
+            "Certificate and security events that need attention.",
+        ),
+        LogKind::Console => (
+            "Console",
+            "Diagnostic output of the manager and its helpers.",
+        ),
+    }
+}
 
 fn col_width(kind: LogKind, i: usize) -> Option<f32> {
     // None = takes the remaining width
@@ -48,21 +75,16 @@ pub fn logs_view(
         .text_xs()
         .text_color(muted())
         .font_weight(FontWeight::SEMIBOLD);
-    head = head.child(div().w(px(150.)).flex_none().px_1().child("Time"));
+    head = head.child(div().w(px(150.)).flex_none().px_1().child("TIMESTAMP"));
     for (i, c) in cols.iter().enumerate() {
         let d = div().px_1().overflow_hidden();
         head = head.child(match col_width(kind, i) {
-            Some(w) => d.w(px(w)).flex_none().child(*c),
-            None => d.flex_1().child(*c),
+            Some(w) => d.w(px(w)).flex_none().child(c.to_uppercase()),
+            None => d.flex_1().child(c.to_uppercase()),
         });
     }
 
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .rounded(px(12.))
-        .bg(panel())
-        .overflow_hidden();
+    let mut body = card().flex().flex_col();
     body = body.child(head).child(div().h(px(1.)).bg(border()));
     let mut shown = 0;
     for e in entries {
@@ -71,8 +93,8 @@ pub fn logs_view(
         }
         shown += 1;
         let (color, tint) = match e.level {
-            LogLevel::Error => (danger(), gpui::rgba(0xff7b6318)),
-            LogLevel::Warn => (warn(), gpui::rgba(0xf5c21112)),
+            LogLevel::Error => (danger(), danger_soft()),
+            LogLevel::Warn => (warn(), warn_soft()),
             LogLevel::Info => (text(), gpui::rgba(0x00000000)),
         };
         let mut row = div()
@@ -103,44 +125,44 @@ pub fn logs_view(
         }));
     }
 
+    let (title, subtitle) = heading(kind);
+    let refresh = toolbar_button_dyn(
+        "logs-refresh".into(),
+        "Refresh",
+        true,
+        cx.listener(|this, _e, _w, cx| {
+            this.refresh_logs();
+            cx.notify();
+        }),
+    );
+    let clear = toolbar_button_dyn(
+        "logs-clear".into(),
+        if confirm_clear {
+            "Confirm clear"
+        } else {
+            "Clear"
+        },
+        true,
+        cx.listener(move |this, _e, _w, cx| {
+            if let Screen::Logs(k) = this.nav.screen {
+                if this.confirm_clear {
+                    logs::clear(k);
+                    this.confirm_clear = false;
+                    this.state.status = format!("{} log cleared.", k.label());
+                } else {
+                    this.confirm_clear = true;
+                }
+                this.refresh_logs();
+            }
+            cx.notify();
+        }),
+    );
     div()
         .flex()
         .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(toolbar_button_dyn(
-                    "logs-refresh".into(),
-                    "Refresh",
-                    true,
-                    cx.listener(|this, _e, _w, cx| {
-                        this.refresh_logs();
-                        cx.notify();
-                    }),
-                ))
-                .child(toolbar_button_dyn(
-                    "logs-clear".into(),
-                    if confirm_clear { "Confirm clear" } else { "Clear" },
-                    true,
-                    cx.listener(move |this, _e, _w, cx| {
-                        if let Screen::Logs(k) = this.nav.screen {
-                            if this.confirm_clear {
-                                logs::clear(k);
-                                this.confirm_clear = false;
-                                this.state.status = format!("{} log cleared.", k.label());
-                            } else {
-                                this.confirm_clear = true;
-                            }
-                            this.refresh_logs();
-                        }
-                        cx.notify();
-                    }),
-                ))
-                .child(div().ml_2().text_xs().text_color(muted()).child(format!("{shown} entries (newest first, last 500). Passwords and file contents are never logged."))),
-        )
+        .gap_4()
+        .child(page_header(title, subtitle, vec![refresh.into_any_element(), clear.into_any_element()]))
+        .child(div().text_xs().text_color(muted()).child(format!("{shown} entries, newest first (last 500). Passwords and file contents are never logged.")))
         .child(body)
 }
 

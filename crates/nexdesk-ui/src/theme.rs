@@ -250,3 +250,18 @@ pub fn dot_min() -> Rgba {
 pub fn dot_max() -> Rgba {
     rgb(0x28c840)
 }
+
+/// Soft success background (online badges, completed rows).
+pub fn ok_soft() -> Rgba {
+    rgba(0x34d27b26)
+}
+
+/// Soft warning background.
+pub fn warn_soft() -> Rgba {
+    rgba(0xf5c45126)
+}
+
+/// Soft danger background.
+pub fn danger_soft() -> Rgba {
+    rgba(0xff7a8a26)
+}

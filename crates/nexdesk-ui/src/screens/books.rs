@@ -4,7 +4,7 @@ use gpui::{div, px, Context, Entity, FontWeight, IntoElement, SharedString};
 
 use crate::{
     app::{NexDeskApp, TextInput},
-    primitives::{empty_card, toolbar_button_dyn},
+    components::{empty_card, toolbar_button_dyn},
     theme::*,
 };
 use gpui::prelude::*;

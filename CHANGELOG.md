@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- UI crate reorganised into `app/`, `shell/`, `screens/` and `components/`; the 3,400 line `app.rs` is split by responsibility.
+- One `Button`, one modal scaffold, shared `badge`, `card`, `page_header`, `segmented` and `stat_card` replace per-screen copies.
+- Sidebar is generated from the tables in `navigation.rs`, with live counters and a user dock.
+- Connections and Sessions screens use the card and badge design.
+
+### Added
+- Vault screen (saved connection passwords, lock/unlock, forget) and Custom Clients screen.
+- `nexdesk-core::clients` and `nexdesk-core::paths`.
+
+
 All notable changes are listed here, newest first. Format: [Keep a Changelog](https://keepachangelog.com/), versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]

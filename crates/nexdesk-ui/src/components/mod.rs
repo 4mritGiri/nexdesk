@@ -1,0 +1,20 @@
+//! Shared UI building blocks. Components depend on `theme` and GPUI only, except the few
+//! wrappers in `button` that call into `NexDeskApp`.
+
+mod button;
+mod feedback;
+mod icon;
+mod keys;
+mod layout;
+mod modal;
+mod popup;
+mod pref;
+
+pub use button::{action_button, icon_button, toolbar_button, toolbar_button_dyn, Button, Variant};
+pub use feedback::{badge, empty_card, status_dot, status_pill, Tone};
+pub use icon::{ico, icon_tile};
+pub use keys::{keycap, keys};
+pub use layout::{card, page_header, segmented, stat_card};
+pub use modal::{modal_card, modal_overlay};
+pub use popup::popup_header;
+pub use pref::{pref_group, pref_row};

@@ -7,7 +7,9 @@ use gpui::{
 
 use crate::{
     app::{NexDeskApp, TextInput},
-    primitives::{ico, icon_button, icon_tile, status_pill, toolbar_button_dyn},
+    components::{
+        ico, icon_button, icon_tile, modal_card, modal_overlay, status_pill, toolbar_button_dyn,
+    },
     theme::*,
 };
 use gpui::prelude::*;
@@ -466,40 +468,22 @@ pub fn remote_dialog(
     for l in lines {
         body = body.child(div().text_sm().child(l));
     }
-    div()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(scrim())
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .w(px(520.))
-                .p_6()
-                .rounded(px(16.))
-                .bg(popover())
-                .border_1()
-                .border_color(border())
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(body)
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_3()
-                        .child(toolbar_button_dyn("rd-no".into(), no, true, on_no))
-                        .child(toolbar_button_dyn("rd-yes".into(), yes, true, on_yes)),
-                ),
-        )
+    modal_overlay(
+        modal_card(520., popover(), 16.0)
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_3()
+                    .child(toolbar_button_dyn("rd-no".into(), no, true, on_no))
+                    .child(toolbar_button_dyn("rd-yes".into(), yes, true, on_yes)),
+            ),
+    )
 }

@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::{
     app::{NexDeskApp, TextInput},
-    primitives::ico,
+    components::ico,
     theme::*,
 };
 use gpui::prelude::*;
@@ -130,7 +130,7 @@ pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -
             .gap_2()
             .text_sm()
             .child(div().text_color(muted()).child("NexDesk"))
-            .child(div().text_color(crate::primitives::rgb_dim()).child("/"))
+            .child(div().text_color(dim()).child("/"))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(h.title))
             .into_any_element()
     };

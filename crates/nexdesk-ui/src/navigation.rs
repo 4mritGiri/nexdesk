@@ -1,3 +1,4 @@
+//! Screens and the single table that describes the sidebar.
 use nexdesk_core::logs::Kind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6,6 +7,8 @@ pub enum Screen {
     Devices,
     Remote,
     AddressBooks,
+    Clients,
+    Vault,
     Sessions,
     Logs(Kind),
     Settings,
@@ -18,7 +21,9 @@ impl Screen {
             Screen::Devices => "Devices",
             Screen::Remote => "Remote Control",
             Screen::AddressBooks => "Address Books",
-            Screen::Sessions => "Active Sessions",
+            Screen::Clients => "Custom Clients",
+            Screen::Vault => "Vault",
+            Screen::Sessions => "Sessions",
             Screen::Logs(Kind::Connection) => "Logs / Connection",
             Screen::Logs(Kind::File) => "Logs / File",
             Screen::Logs(Kind::Alarm) => "Logs / Alarm",
@@ -27,13 +32,108 @@ impl Screen {
         }
     }
 
+    /// Page title and description for screens whose view does not draw its own header.
+    pub fn page_heading(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Screen::Remote => Some((
+                "Instant Remote Control",
+                "Launch an encrypted session by Peer ID or IPv4, or share this computer.",
+            )),
+            Screen::AddressBooks => Some((
+                "Address Books",
+                "Group saved connections into shared directories.",
+            )),
+            Screen::Settings => Some(("Settings", "Appearance, defaults, security and vault.")),
+            _ => None,
+        }
+    }
+
+    /// Whether the header search box filters this screen.
     pub fn searchable(self) -> bool {
-        !matches!(
+        matches!(
             self,
-            Screen::Sessions | Screen::Settings | Screen::AddressBooks | Screen::Remote
+            Screen::Connections
+                | Screen::Devices
+                | Screen::Clients
+                | Screen::Vault
+                | Screen::Logs(_)
         )
     }
 }
+
+/// Which live counter a sidebar entry shows next to its label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Badge {
+    Connections,
+    Devices,
+    Clients,
+    Vault,
+    ActiveSessions,
+}
+
+/// One sidebar entry.
+#[derive(Debug, Clone, Copy)]
+pub struct NavItem {
+    pub screen: Screen,
+    pub icon: &'static str,
+    pub label: &'static str,
+    pub badge: Option<Badge>,
+}
+
+const fn item(
+    screen: Screen,
+    icon: &'static str,
+    label: &'static str,
+    badge: Option<Badge>,
+) -> NavItem {
+    NavItem {
+        screen,
+        icon,
+        label,
+        badge,
+    }
+}
+
+/// Main destinations, in sidebar order.
+pub const PRIMARY: [NavItem; 7] = [
+    item(
+        Screen::Connections,
+        "connections",
+        "Connections",
+        Some(Badge::Connections),
+    ),
+    item(Screen::Devices, "devices", "Devices", Some(Badge::Devices)),
+    item(Screen::Remote, "zap", "Remote Control", None),
+    item(Screen::AddressBooks, "book", "Address Books", None),
+    item(
+        Screen::Clients,
+        "briefcase",
+        "Custom Clients",
+        Some(Badge::Clients),
+    ),
+    item(Screen::Vault, "key", "Vault", Some(Badge::Vault)),
+    item(
+        Screen::Sessions,
+        "sessions",
+        "Sessions",
+        Some(Badge::ActiveSessions),
+    ),
+];
+
+/// Entries of the collapsible Logs group.
+pub const LOGS: [NavItem; 4] = [
+    item(
+        Screen::Logs(Kind::Connection),
+        "log-connection",
+        "Connection",
+        None,
+    ),
+    item(Screen::Logs(Kind::File), "log-file", "File", None),
+    item(Screen::Logs(Kind::Alarm), "log-alarm", "Alarm", None),
+    item(Screen::Logs(Kind::Console), "log-console", "Console", None),
+];
+
+pub const SETTINGS: NavItem = item(Screen::Settings, "settings", "Settings", None);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Navigation {
@@ -45,5 +145,31 @@ impl Default for Navigation {
         Self {
             screen: Screen::Connections,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nav_tables_have_unique_screens_and_titles() {
+        let all: Vec<Screen> = PRIMARY
+            .iter()
+            .chain(LOGS.iter())
+            .map(|i| i.screen)
+            .collect();
+        for (i, a) in all.iter().enumerate() {
+            assert!(!a.title().is_empty());
+            assert!(!all[i + 1..].contains(a), "{a:?} listed twice");
+        }
+    }
+
+    #[test]
+    fn screens_without_own_header_have_a_heading() {
+        for s in [Screen::Remote, Screen::AddressBooks, Screen::Settings] {
+            assert!(s.page_heading().is_some());
+        }
+        assert!(Screen::Vault.page_heading().is_none());
     }
 }

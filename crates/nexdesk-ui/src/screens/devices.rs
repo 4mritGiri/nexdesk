@@ -4,7 +4,7 @@ use gpui::{div, px, Context, FontWeight, IntoElement, SharedString};
 
 use crate::{
     app::NexDeskApp,
-    primitives::{empty_card, rgb_dim, toolbar_button_dyn},
+    components::{badge, card, empty_card, page_header, stat_card, toolbar_button_dyn, Tone},
     theme::*,
 };
 use gpui::prelude::*;
@@ -23,8 +23,9 @@ pub fn devices_view(
 
     // One row per computer (several saved connections may point at the same host).
     let mut seen: Vec<String> = Vec::new();
-    let mut list = div().w_full().flex().flex_col().gap_2();
+    let mut list = div().w_full().flex().flex_col();
     let mut shown = 0;
+    let (mut pinned_count, mut sessions_total) = (0usize, 0usize);
     for (index, p) in profiles.iter().enumerate() {
         let host_lc = p.host.trim().to_lowercase();
         if seen.contains(&host_lc) {
@@ -54,14 +55,16 @@ pub fn devices_view(
             format!("{} · {}", logs::format_time(st.last_ts_ms), st.last_event)
         };
         let key2 = key.clone();
+        pinned_count += usize::from(pinned);
+        sessions_total += st.sessions as usize;
         list = list.child(
             div()
                 .id(SharedString::from(format!("dev-{index}")))
                 .w_full()
                 .h(px(64.))
                 .px_4()
-                .rounded(px(12.))
-                .bg(panel())
+                .border_b_1()
+                .border_color(border())
                 .flex()
                 .items_center()
                 .gap_3()
@@ -70,7 +73,7 @@ pub fn devices_view(
                         .flex_none()
                         .size(px(10.))
                         .rounded_full()
-                        .bg(if st.last_event == "Failed" { danger() } else if st.sessions > 0 { dot_max() } else { rgb_dim() }),
+                        .bg(if st.last_event == "Failed" { danger() } else if st.sessions > 0 { dot_max() } else { dim() }),
                 )
                 .child(
                     div()
@@ -90,17 +93,10 @@ pub fn devices_view(
                         .child(div().child(last))
                         .child(div().child(format!("{} session(s)", st.sessions))),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_1()
-                        .rounded_full()
-                        .text_xs()
-                        .bg(if pinned { accent_soft() } else { panel_2() })
-                        .text_color(if pinned { text() } else { muted() })
-                        .child(if pinned { "Pinned" } else { "Unverified" }),
-                )
+                .child(badge(
+                    if pinned { "Pinned" } else { "Unverified" },
+                    if pinned { Tone::Ok } else { Tone::Neutral },
+                ))
                 .child(toolbar_button_dyn(
                     format!("dev-connect-{index}"),
                     "Connect",
@@ -129,6 +125,7 @@ pub fn devices_view(
                 }),
         );
     }
+    let total = shown;
     if shown == 0 {
         list = list.child(empty_card(
             "No devices yet. Computers appear here once you save a connection.",
@@ -138,14 +135,48 @@ pub fn devices_view(
         .w_full()
         .flex()
         .flex_col()
-        .gap_3()
-        .child(nearby_card(scan, profiles, cx))
+        .gap_4()
+        .child(page_header(
+            "Managed Devices",
+            "Computers you have connections to, with last activity and certificate status.",
+            Vec::new(),
+        ))
         .child(
-            div().text_sm().text_color(muted()).child(
-                "Computers you have connections to, with last activity and certificate status.",
-            ),
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_4()
+                .child(stat_card(
+                    "Total endpoints",
+                    total.to_string(),
+                    "From saved connections",
+                    "devices",
+                    Tone::Accent,
+                ))
+                .child(stat_card(
+                    "Pinned certificates",
+                    pinned_count.to_string(),
+                    "TLS trust on first use",
+                    "shield",
+                    Tone::Ok,
+                ))
+                .child(stat_card(
+                    "Sessions logged",
+                    sessions_total.to_string(),
+                    "Across all devices",
+                    "sessions",
+                    Tone::Neutral,
+                ))
+                .child(stat_card(
+                    "Release",
+                    format!("v{}", env!("CARGO_PKG_VERSION")),
+                    "This build",
+                    "zap",
+                    Tone::Warn,
+                )),
         )
-        .child(list)
+        .child(card().w_full().flex().flex_col().child(list))
+        .child(nearby_card(scan, profiles, cx))
 }
 
 /// "Computers on this network with Remote Desktop enabled", found by probing port 3389.
