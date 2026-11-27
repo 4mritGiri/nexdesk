@@ -304,31 +304,42 @@ pub fn probe_host_detail(host: &str, timeout: Duration) -> Probe {
     let addr = if name.is_empty() {
         None
     } else {
-        (name.as_str(), port).to_socket_addrs().ok().and_then(|mut a| a.next())
+        (name.as_str(), port)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut a| a.next())
     };
     let Some(addr) = addr else {
-        return Probe { ip: None, latency: None };
+        return Probe {
+            ip: None,
+            latency: None,
+        };
     };
     let started = Instant::now();
     let latency = TcpStream::connect_timeout(&addr, timeout)
         .ok()
         .map(|_| started.elapsed());
-    Probe { ip: Some(addr.ip()), latency }
+    Probe {
+        ip: Some(addr.ip()),
+        latency,
+    }
 }
 
 /// MAC address of an IPv4 neighbour from the operating system's ARP cache.
 fn arp_lookup(ip: Ipv4Addr) -> Option<[u8; 6]> {
-    let text = std::fs::read_to_string("/proc/net/arp")
-        .ok()
-        .or_else(|| {
-            let mut cmd = std::process::Command::new("arp");
-            cmd.arg(if cfg!(windows) { "-a" } else { "-n" }).arg(ip.to_string());
-            let out = cmd.output().ok()?;
-            String::from_utf8(out.stdout).ok()
-        })?;
+    let text = std::fs::read_to_string("/proc/net/arp").ok().or_else(|| {
+        let mut cmd = std::process::Command::new("arp");
+        cmd.arg(if cfg!(windows) { "-a" } else { "-n" })
+            .arg(ip.to_string());
+        let out = cmd.output().ok()?;
+        String::from_utf8(out.stdout).ok()
+    })?;
     let wanted = ip.to_string();
     text.lines()
-        .filter(|l| l.split_whitespace().any(|t| t.trim_matches(|c| c == '(' || c == ')') == wanted))
+        .filter(|l| {
+            l.split_whitespace()
+                .any(|t| t.trim_matches(|c| c == '(' || c == ')') == wanted)
+        })
         .flat_map(|l| l.split_whitespace())
         .find_map(parse_mac)
         .filter(|m| *m != [0u8; 6])
@@ -413,8 +424,14 @@ mod probe_tests {
 
     #[test]
     fn parses_mac_tokens() {
-        assert_eq!(parse_mac("aa:bb:cc:00:11:22"), Some([0xaa, 0xbb, 0xcc, 0, 0x11, 0x22]));
-        assert_eq!(parse_mac("aa-bb-cc-00-11-22"), Some([0xaa, 0xbb, 0xcc, 0, 0x11, 0x22]));
+        assert_eq!(
+            parse_mac("aa:bb:cc:00:11:22"),
+            Some([0xaa, 0xbb, 0xcc, 0, 0x11, 0x22])
+        );
+        assert_eq!(
+            parse_mac("aa-bb-cc-00-11-22"),
+            Some([0xaa, 0xbb, 0xcc, 0, 0x11, 0x22])
+        );
         assert_eq!(parse_mac("192.168.1.1"), None);
     }
 }

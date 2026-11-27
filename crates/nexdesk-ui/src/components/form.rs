@@ -596,8 +596,11 @@ pub fn form_icon_checkbox(
                         .items_center()
                         .justify_center()
                         .when(checked, |d| {
-                            d.bg(if enabled { accent() } else { dim() })
-                                .child(ico("check", 11., on_accent()))
+                            d.bg(if enabled { accent() } else { dim() }).child(ico(
+                                "check",
+                                11.,
+                                on_accent(),
+                            ))
                         })
                         .when(!checked, |d| {
                             d.bg(input_bg()).border_1().border_color(border_strong())

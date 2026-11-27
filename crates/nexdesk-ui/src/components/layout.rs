@@ -125,7 +125,12 @@ impl Render for NavTooltip {
                                 )
                             }),
                     )
-                    .child(div().text_xs().text_color(muted()).child(self.detail.clone())),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted())
+                            .child(self.detail.clone()),
+                    ),
             )
     }
 }

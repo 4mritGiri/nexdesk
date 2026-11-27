@@ -156,7 +156,10 @@ mod tests {
 
     #[test]
     fn sha1_known_answers() {
-        assert_eq!(hex(&sha1(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            hex(&sha1(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
         assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
     }
 
@@ -176,7 +179,10 @@ mod tests {
 
     #[test]
     fn base32_and_uri() {
-        assert_eq!(base32_decode("GEZD GNBV-GY3T QOJQ"), Some(b"1234567890".to_vec()));
+        assert_eq!(
+            base32_decode("GEZD GNBV-GY3T QOJQ"),
+            Some(b"1234567890".to_vec())
+        );
         assert_eq!(base32_decode("not base32!"), None);
         let uri = "otpauth://totp/x?issuer=y&secret=GEZDGNBVGY3TQOJQ&period=30";
         assert_eq!(extract_key(uri), "GEZDGNBVGY3TQOJQ");
