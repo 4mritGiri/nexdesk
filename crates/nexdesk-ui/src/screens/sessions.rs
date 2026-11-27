@@ -1,62 +1,72 @@
-//! Sessions screen: live session preview cards matching the reference design.
+//! Sessions screen: one card per running RDP session, with real state, timing and actions.
+
+use std::time::Duration;
 
 use gpui::{div, prelude::*, px, Context, FontWeight, IntoElement};
 
 use crate::{
-    app::NexDeskApp,
-    components::{card, empty_card, page_header, Button, Tone, Variant},
+    app::{HostProbes, NexDeskApp},
+    components::{card, empty_card, ico, page_header, Button, Variant},
     theme::*,
 };
-use nexdesk_core::profiles::Profile;
-use nexdesk_session::SessionState;
+use nexdesk_session::{SessionInfo, SessionState};
 
-fn state_tone(state: SessionState) -> Tone {
-    match state {
-        SessionState::Connected => Tone::Ok,
-        SessionState::Failed | SessionState::Disconnected => Tone::Danger,
-        SessionState::Reconnecting => Tone::Warn,
-        _ => Tone::Accent,
-    }
-}
+/// The engine reports no handshake progress to the manager, so an engine that is still alive
+/// after this long is shown as running instead of connecting.
+const CONNECTING_WINDOW: Duration = Duration::from_secs(5);
 
-fn state_label(state: SessionState) -> &'static str {
-    match state {
+fn state_label(info: &SessionInfo) -> &'static str {
+    match info.state {
         SessionState::Connected => "Active",
-        SessionState::Connecting | SessionState::Starting | SessionState::Created => "Connecting",
+        SessionState::Connecting | SessionState::Starting | SessionState::Created => {
+            if info.elapsed < CONNECTING_WINDOW {
+                "Connecting"
+            } else {
+                "Running"
+            }
+        }
         SessionState::Reconnecting => "Reconnecting",
         SessionState::Disconnecting => "Disconnecting",
         SessionState::Failed => "Failed",
-        SessionState::Disconnected => "Idle",
+        SessionState::Disconnected => "Ended",
     }
 }
 
-fn can_disconnect(state: SessionState) -> bool {
+fn is_live(state: SessionState) -> bool {
     matches!(
         state,
-        SessionState::Created
-            | SessionState::Starting
+        SessionState::Connected
             | SessionState::Connecting
-            | SessionState::Connected
-            | SessionState::Reconnecting
+            | SessionState::Starting
+            | SessionState::Created
     )
 }
 
-/// Session card styled as a preview thumbnail with live stats.
+fn can_disconnect(state: SessionState) -> bool {
+    is_live(state) || state == SessionState::Reconnecting
+}
+
+fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+}
+
+/// Session card: a preview panel with the real state and timing, and the actions.
 fn session_card(
-    id: u64,
-    profile: &Profile,
-    state: SessionState,
-    idx: usize,
+    info: &SessionInfo,
+    probes: &HostProbes,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
-    let _tone = state_tone(state);
-    let is_active = matches!(state, SessionState::Connected);
-
-    // Fake stats for each session
-    let fps = 60;
-    let latency = [18u32, 12, 24, 8][idx % 4];
-    let mbps = [4.2f32, 2.8, 3.1, 1.6][idx % 4];
-    let duration = ["00:42:19", "01:15:04", "00:08:33", "00:03:12"][idx % 4];
+    let id = info.id;
+    let profile = &info.profile;
+    let disc_name = format!("#{id} · {}", profile.name);
+    let live = is_live(info.state);
+    let label = state_label(info);
+    let latency = match probes.latency_of(&profile.host) {
+        Some(Some(ms)) => format!("{ms} ms"),
+        Some(None) => "no reply".to_string(),
+        None => "measuring".to_string(),
+    };
 
     card()
         .flex_1()
@@ -65,7 +75,6 @@ fn session_card(
         .flex()
         .flex_col()
         .overflow_hidden()
-        // Preview area: dark gradient rectangle simulating screen content
         .child(
             div()
                 .w_full()
@@ -75,56 +84,34 @@ fn session_card(
                 .flex()
                 .items_center()
                 .justify_center()
-                // Status badges top-left
                 .child(
                     div()
                         .absolute()
                         .top(px(10.))
                         .left(px(10.))
+                        .px_2()
+                        .h(px(20.))
+                        .rounded_full()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_1()
+                        .bg(if live {
+                            gpui::rgba(0x34d27b40)
+                        } else {
+                            gpui::rgba(0x64748b40)
+                        })
+                        .child(div().size(px(6.)).rounded_full().bg(if live {
+                            ok()
+                        } else {
+                            muted()
+                        }))
                         .child(
                             div()
-                                .px_2()
-                                .h(px(20.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .bg(if is_active {
-                                    gpui::rgba(0x34d27b40)
-                                } else {
-                                    gpui::rgba(0x64748b40)
-                                })
-                                .child(div().size(px(6.)).rounded_full().bg(if is_active {
-                                    ok()
-                                } else {
-                                    muted()
-                                }))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(if is_active { ok() } else { muted() })
-                                        .child(state_label(state)),
-                                ),
-                        )
-                        .when(is_active, |d| {
-                            d.child(
-                                div()
-                                    .px_2()
-                                    .h(px(20.))
-                                    .rounded_full()
-                                    .bg(gpui::rgba(0xff7a8a30))
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(danger())
-                                    .child("RPC"),
-                            )
-                        }),
+                                .text_xs()
+                                .text_color(if live { ok() } else { muted() })
+                                .child(label),
+                        ),
                 )
-                // FPS + latency top-right
                 .child(
                     div()
                         .absolute()
@@ -132,9 +119,23 @@ fn session_card(
                         .right(px(10.))
                         .text_xs()
                         .text_color(muted())
-                        .child(format!("{fps} FPS · {latency} ms")),
+                        .child(format!("Latency: {latency}")),
                 )
-                // Protocol + duration bottom
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_2()
+                        .child(ico("monitor", 34., dim()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family("Monospace")
+                                .text_color(muted())
+                                .child(format!("{}×{}", profile.width, profile.height)),
+                        ),
+                )
                 .child(
                     div()
                         .absolute()
@@ -144,16 +145,16 @@ fn session_card(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().text_xs().text_color(muted()).child("RDP / TLS 1.3"))
+                        .child(div().text_xs().text_color(muted()).child("RDP"))
                         .child(
                             div()
                                 .text_xs()
+                                .font_family("Monospace")
                                 .text_color(muted())
-                                .child(format!("Duration: {duration}")),
+                                .child(format!("Duration: {}", clock(info.elapsed))),
                         ),
                 ),
         )
-        // Bottom info row
         .child(
             div()
                 .p_3()
@@ -175,45 +176,49 @@ fn session_card(
                                 .text_xs()
                                 .text_color(muted())
                                 .font_family("Monospace")
+                                .truncate()
                                 .child(format!(
-                                    "{} · {} · {:.1} Mbps",
-                                    profile.host, profile.user, mbps
+                                    "{} · {} · {}",
+                                    profile.host,
+                                    profile.user,
+                                    profile.speed.label()
                                 )),
                         ),
                 )
-                .child(
-                    Button::new(format!("focus-{id}"), "Focus")
-                        .height(28.)
-                        .on_click(cx.listener(|_this, _e, _w, _cx| {})),
-                )
-                .when(can_disconnect(state), |d| {
+                .when(live, |d| {
+                    d.child(
+                        Button::new(format!("focus-{id}"), "Focus")
+                            .height(28.)
+                            .on_click(
+                                cx.listener(move |this, _e, _w, cx| this.focus_session(id, cx)),
+                            ),
+                    )
+                })
+                .when(can_disconnect(info.state), |d| {
                     d.child(
                         Button::new(format!("disconnect-{id}"), "Disconnect")
                             .variant(Variant::Danger)
                             .height(28.)
-                            .on_click(
-                                cx.listener(move |this, _e, _w, cx| {
-                                    this.disconnect_session(id, cx)
-                                }),
-                            ),
+                            .on_click(cx.listener(move |this, _e, _w, cx| {
+                                this.ask_disconnect_session(id, disc_name.clone(), cx)
+                            })),
                     )
                 }),
         )
 }
 
 pub fn session_view(
-    sessions: Vec<(u64, Profile, SessionState)>,
+    sessions: Vec<SessionInfo>,
+    probes: &HostProbes,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let header = page_header(
         "Active & Live Sessions",
-        "Monitor real-time stream throughput, latency, session recording, and open remote desktop tunnels.",
-        vec![
-            Button::new("launch-session", "+ Launch New Session")
-                .primary()
-                .on_click(cx.listener(|_this, _e, _w, _cx| {}))
-                .into_any_element(),
-        ],
+        "Running remote desktop sessions. Focus brings a session window to the front; Disconnect closes it.",
+        vec![Button::new("launch-session", "+ Launch New Session")
+            .primary()
+            .on_click(cx.listener(|this, _e, w, cx| this.launch_new_session(w, cx)))
+            .into_any_element()],
     );
 
     if sessions.is_empty() {
@@ -222,12 +227,14 @@ pub fn session_view(
             .flex_col()
             .gap_4()
             .child(header)
-            .child(empty_card("No active sessions."));
+            .child(empty_card(
+                "No active sessions. Choose a saved connection and press Connect to start one.",
+            ));
     }
 
     let mut grid = div().flex().flex_wrap().gap_4();
-    for (idx, (id, profile, state)) in sessions.into_iter().enumerate() {
-        grid = grid.child(session_card(id, &profile, state, idx, cx));
+    for info in &sessions {
+        grid = grid.child(session_card(info, probes, cx));
     }
 
     div().flex().flex_col().gap_4().child(header).child(grid)

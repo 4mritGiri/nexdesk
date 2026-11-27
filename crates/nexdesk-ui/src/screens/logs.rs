@@ -2,11 +2,18 @@
 
 use gpui::{
     div, px, AnyElement, Context, CursorStyle, Entity, FontWeight, IntoElement, MouseButton,
+    SharedString,
 };
 
 use crate::{
     app::{NexDeskApp, TextInput},
-    components::{badge, card, segmented, title_with_info, toolbar_button_dyn, Button, Tone},
+    components::{
+        badge, card, segmented,
+        table::{
+            bulk_button, cell_text, data_table, picked, tint_pill, Column, Row, Table, Tables,
+        },
+        title_with_info, toolbar_button_dyn, Button, Tone,
+    },
     navigation::Screen,
     theme::*,
 };
@@ -35,23 +42,96 @@ fn heading(kind: LogKind) -> (&'static str, &'static str) {
     }
 }
 
-/// Status badge for connection log rows.
-fn conn_status_badge(val: &str) -> impl IntoElement {
-    let tone = if val.eq_ignore_ascii_case("connected") {
-        Tone::Ok
+/// Status pill for connection log rows.
+fn conn_status_pill(val: &str) -> AnyElement {
+    let color = if val.eq_ignore_ascii_case("connected") {
+        ok()
     } else if val.eq_ignore_ascii_case("failed") {
-        Tone::Danger
+        danger()
     } else {
-        Tone::Neutral
+        muted()
     };
-    badge(val.to_string(), tone)
+    tint_pill(val.to_string(), color)
 }
+
+/// Stable selection key of a log entry.
+fn entry_key(e: &logs::Entry) -> SharedString {
+    SharedString::from(format!("{}|{}", e.ts_ms, e.fields.join("|")))
+}
+
+/// "Copy as CSV" bulk button for the ticked log rows (already in display order).
+fn copy_csv_button(
+    id: &'static str,
+    header: &'static str,
+    lines: Vec<String>,
+    cx: &mut Context<NexDeskApp>,
+) -> AnyElement {
+    bulk_button(
+        id,
+        "Copy as CSV",
+        "copy",
+        false,
+        cx.listener(move |this, _e, _w, cx| {
+            let mut csv = format!("{header}\n");
+            for l in &lines {
+                csv.push_str(l);
+                csv.push('\n');
+            }
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(csv));
+            this.state.status = format!("Copied {} log row(s) as CSV.", lines.len());
+            cx.notify();
+        }),
+    )
+}
+
+/// Keys of the rows whose status equals `want` (case-insensitive).
+fn status_keys<'a, R>(
+    list: &'a [R],
+    entry: impl Fn(&'a R) -> &'a logs::Entry,
+    status: impl Fn(&'a R) -> &'a String,
+    want: &str,
+) -> Vec<SharedString> {
+    list.iter()
+        .filter(|r| status(r).eq_ignore_ascii_case(want))
+        .map(|r| entry_key(entry(r)))
+        .collect()
+}
+
+/// Compare two strings as numbers when both parse, otherwise case-insensitively.
+fn cmp_loose(a: &str, b: &str) -> std::cmp::Ordering {
+    match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+        (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+        _ => a.to_lowercase().cmp(&b.to_lowercase()),
+    }
+}
+
+const CONN_TABLE: &str = "log-connection";
+static CONN_COLS: [Column; 7] = [
+    Column::fixed("time", "TIMESTAMP", 160.),
+    Column::fixed("session", "SESSION", 80.),
+    Column::flex("target", "TARGET HOST", 180.).grow(2.),
+    Column::flex("user", "USER", 110.),
+    Column::fixed("proto", "PROTOCOL", 90.),
+    Column::fixed("status", "STATUS", 120.),
+    Column::fixed("duration", "DURATION", 90.),
+];
+
+const FILE_TABLE: &str = "log-file";
+static FILE_COLS: [Column; 6] = [
+    Column::fixed("time", "TIME", 140.),
+    Column::fixed("direction", "DIRECTION", 120.),
+    Column::flex("filename", "FILENAME", 180.).grow(2.),
+    Column::fixed("size", "SIZE", 90.),
+    Column::flex("route", "TRANSFER ROUTE", 200.),
+    Column::fixed("status", "STATUS", 110.),
+];
 
 /// Connection Audit Logs table view.
 fn connection_logs_view(
     entries: &[logs::Entry],
     filter: &str,
     log_filter: usize,
+    tables: &Tables,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let tabs = ["All", "Connected", "Disconnected", "Failed"];
@@ -62,33 +142,21 @@ fn connection_logs_view(
         _ => None,
     };
 
-    let head = div()
-        .h(px(34.))
-        .px_4()
-        .flex()
-        .items_center()
-        .text_xs()
-        .text_color(muted())
-        .font_weight(FontWeight::SEMIBOLD)
-        .bg(panel())
-        .border_b_1()
-        .border_color(border())
-        .child(div().w(px(160.)).flex_none().child("TIMESTAMP"))
-        .child(div().w(px(75.)).flex_none().child("SESSION"))
-        .child(div().flex_1().min_w(px(180.)).child("TARGET HOST"))
-        .child(div().w(px(110.)).flex_none().child("USER"))
-        .child(div().w(px(90.)).flex_none().child("PROTOCOL"))
-        .child(div().w(px(110.)).flex_none().child("STATUS"))
-        .child(div().w(px(80.)).flex_none().child("DURATION"));
-
-    let mut body = div().w_full().flex().flex_col().child(head);
-    let mut shown = 0usize;
-
+    struct ConnRow<'a> {
+        e: &'a logs::Entry,
+        session: String,
+        target: String,
+        user: String,
+        proto: String,
+        status: String,
+        duration: String,
+    }
+    let mut list: Vec<ConnRow> = Vec::new();
     for e in entries {
         if !filter.is_empty() && !e.fields.iter().any(|f| f.to_lowercase().contains(filter)) {
             continue;
         }
-        let status_val = e.fields.get(4).cloned().unwrap_or_else(|| {
+        let status = e.fields.get(4).cloned().unwrap_or_else(|| {
             if e.level == LogLevel::Error {
                 "Failed".into()
             } else {
@@ -96,104 +164,108 @@ fn connection_logs_view(
             }
         });
         if let Some(w) = wanted {
-            if !status_val.eq_ignore_ascii_case(w) {
+            if !status.eq_ignore_ascii_case(w) {
                 continue;
             }
         }
-        shown += 1;
+        list.push(ConnRow {
+            e,
+            session: e.fields.first().cloned().unwrap_or_default(),
+            target: e.fields.get(1).cloned().unwrap_or_default(),
+            user: e.fields.get(2).cloned().unwrap_or_default(),
+            proto: e.fields.get(3).cloned().unwrap_or_else(|| "RDP".into()),
+            status,
+            duration: e.fields.get(5).cloned().unwrap_or_else(|| "—".into()),
+        });
+    }
+    let sort = tables.sort(CONN_TABLE, None);
+    if let Some(s) = sort {
+        list.sort_by(|a, b| {
+            s.apply(match s.col {
+                "time" => a.e.ts_ms.cmp(&b.e.ts_ms),
+                "session" => cmp_loose(&a.session, &b.session),
+                "target" => cmp_loose(&a.target, &b.target),
+                "user" => cmp_loose(&a.user, &b.user),
+                "proto" => cmp_loose(&a.proto, &b.proto),
+                "status" => cmp_loose(&a.status, &b.status),
+                "duration" => cmp_loose(&a.duration, &b.duration),
+                _ => std::cmp::Ordering::Equal,
+            })
+        });
+    }
 
-        let session_id = e.fields.first().cloned().unwrap_or_default();
-        let target = e.fields.get(1).cloned().unwrap_or_default();
-        let user = e.fields.get(2).cloned().unwrap_or_default();
-        let proto = e.fields.get(3).cloned().unwrap_or_else(|| "RDP".into());
-        let duration = e.fields.get(5).cloned().unwrap_or_else(|| "—".into());
+    let keys: Vec<SharedString> = list.iter().map(|r| entry_key(r.e)).collect();
+    let ticked = picked(tables, CONN_TABLE, &keys);
+    let lines: Vec<String> = list
+        .iter()
+        .filter(|r| ticked.contains(&entry_key(r.e)))
+        .map(|r| {
+            format!(
+                "{},{},{},{},{},{},{}",
+                logs::format_time(r.e.ts_ms),
+                r.session,
+                r.target,
+                r.user,
+                r.proto,
+                r.status,
+                r.duration
+            )
+        })
+        .collect();
+    let bulk = vec![copy_csv_button(
+        "log-conn-bulk-copy",
+        "timestamp,session,target,user,protocol,status,duration",
+        lines,
+        cx,
+    )];
 
-        body = body.child(
-            div()
-                .min_h(px(44.))
-                .px_4()
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(border())
-                .hover(|s| s.bg(row_hover()))
-                .child(
-                    div()
-                        .w(px(160.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted())
-                        .font_family("Monospace")
-                        .child(logs::format_time(e.ts_ms)),
-                )
-                .child(
-                    div()
-                        .w(px(75.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(accent())
-                        .font_family("Monospace")
-                        .child(if session_id.is_empty() {
-                            "—".into()
+    let rows: Vec<Row> = list
+        .iter()
+        .map(|r| {
+            Row::new(
+                entry_key(r.e),
+                vec![
+                    cell_text(logs::format_time(r.e.ts_ms), muted(), true),
+                    cell_text(
+                        if r.session.is_empty() {
+                            "—".to_string()
                         } else {
-                            format!("#{session_id}")
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(180.))
-                        .text_xs()
-                        .text_color(text())
-                        .truncate()
-                        .child(target),
-                )
-                .child(
-                    div()
-                        .w(px(110.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted())
-                        .font_family("Monospace")
-                        .child(user),
-                )
-                .child(
-                    div()
-                        .w(px(90.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted())
-                        .child(proto),
-                )
-                .child(
-                    div()
-                        .w(px(110.))
-                        .flex_none()
-                        .child(conn_status_badge(&status_val)),
-                )
-                .child(
-                    div()
-                        .w(px(80.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted())
-                        .font_family("Monospace")
-                        .child(duration),
-                ),
-        );
-    }
-
-    if shown == 0 {
-        body = body.child(
-            div()
-                .p_8()
-                .flex()
-                .justify_center()
-                .text_sm()
-                .text_color(muted())
-                .child("No connection events match the current filter."),
-        );
-    }
+                            format!("#{}", r.session)
+                        },
+                        accent(),
+                        true,
+                    ),
+                    cell_text(r.target.clone(), text(), false),
+                    cell_text(r.user.clone(), muted(), true),
+                    cell_text(r.proto.clone(), muted(), false),
+                    conn_status_pill(&r.status),
+                    cell_text(r.duration.clone(), muted(), true),
+                ],
+            )
+        })
+        .collect();
+    let table = data_table(
+        Table::new(CONN_TABLE, &CONN_COLS)
+            .rows(rows)
+            .sort(sort)
+            .selectable(bulk)
+            .quick_select(
+                "Failed",
+                status_keys(&list, |r| r.e, |r| &r.status, "failed"),
+            )
+            .quick_select(
+                "Connected",
+                status_keys(&list, |r| r.e, |r| &r.status, "connected"),
+            )
+            .quick_select(
+                "Disconnected",
+                status_keys(&list, |r| r.e, |r| &r.status, "disconnected"),
+            )
+            .row_height(48.)
+            .empty("No connection events match the current filter."),
+        tables,
+        cx,
+    );
 
     let (title, subtitle) = heading(LogKind::Connection);
     let entity = cx.entity();
@@ -222,142 +294,141 @@ fn connection_logs_view(
                     },
                 )),
         )
-        .child(card().w_full().flex().flex_col().child(body))
+        .child(table)
 }
 
 /// File Transfer Logs table view.
 fn file_logs_view(
     entries: &[logs::Entry],
     filter: &str,
+    tables: &Tables,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
-    let head = div()
-        .h(px(34.))
-        .px_4()
-        .flex()
-        .items_center()
-        .text_xs()
-        .text_color(muted())
-        .font_weight(FontWeight::SEMIBOLD)
-        .bg(panel())
-        .border_b_1()
-        .border_color(border())
-        .child(div().w(px(130.)).flex_none().child("TIME"))
-        .child(div().w(px(120.)).flex_none().child("DIRECTION"))
-        .child(div().flex_1().min_w(px(180.)).child("FILENAME"))
-        .child(div().w(px(90.)).flex_none().child("SIZE"))
-        .child(div().w(px(210.)).flex_none().child("TRANSFER ROUTE"))
-        .child(div().w(px(100.)).flex_none().child("STATUS"));
-
-    let mut body = div().w_full().flex().flex_col().child(head);
-    let mut shown = 0usize;
-
+    struct FileRow<'a> {
+        e: &'a logs::Entry,
+        filename: String,
+        upload: bool,
+        size: String,
+        route: String,
+        status: String,
+    }
+    let mut list: Vec<FileRow> = Vec::new();
     for e in entries {
         if !filter.is_empty() && !e.fields.iter().any(|f| f.to_lowercase().contains(filter)) {
             continue;
         }
-        shown += 1;
-        let filename = e.fields.first().cloned().unwrap_or_default();
         let dir_raw = e.fields.get(1).cloned().unwrap_or_else(|| "Upload".into());
-        let is_upload =
-            dir_raw.eq_ignore_ascii_case("upload") || dir_raw.eq_ignore_ascii_case("up");
-        let size = e.fields.get(2).cloned().unwrap_or_default();
-        let route = e.fields.get(3).cloned().unwrap_or_default();
-        let status = e.fields.get(4).cloned().unwrap_or_else(|| {
-            if e.level == LogLevel::Warn || e.level == LogLevel::Error {
-                "Interrupted".into()
-            } else {
-                "Completed".into()
-            }
+        list.push(FileRow {
+            e,
+            filename: e.fields.first().cloned().unwrap_or_default(),
+            upload: dir_raw.eq_ignore_ascii_case("upload") || dir_raw.eq_ignore_ascii_case("up"),
+            size: e.fields.get(2).cloned().unwrap_or_default(),
+            route: e.fields.get(3).cloned().unwrap_or_default(),
+            status: e.fields.get(4).cloned().unwrap_or_else(|| {
+                if e.level == LogLevel::Warn || e.level == LogLevel::Error {
+                    "Interrupted".into()
+                } else {
+                    "Completed".into()
+                }
+            }),
         });
-        let status_color = if status.eq_ignore_ascii_case("completed") {
-            ok()
-        } else {
-            warn()
-        };
-
-        body = body.child(
-            div()
-                .min_h(px(44.))
-                .px_4()
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(border())
-                .hover(|s| s.bg(row_hover()))
-                .child(
-                    div()
-                        .w(px(130.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted())
-                        .font_family("Monospace")
-                        .child(logs::format_time(e.ts_ms)),
-                )
-                .child(div().w(px(120.)).flex_none().child(badge(
-                    if is_upload {
-                        "↗ Upload"
-                    } else {
-                        "↙ Download"
-                    },
-                    if is_upload {
-                        Tone::Accent
-                    } else {
-                        Tone::Neutral
-                    },
-                )))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(180.))
-                        .text_xs()
-                        .text_color(text())
-                        .font_family("Monospace")
-                        .truncate()
-                        .child(filename),
-                )
-                .child(
-                    div()
-                        .w(px(90.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted())
-                        .child(size),
-                )
-                .child(
-                    div()
-                        .w(px(210.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted())
-                        .truncate()
-                        .child(route),
-                )
-                .child(
-                    div()
-                        .w(px(100.))
-                        .flex_none()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(status_color)
-                        .child(status),
-                ),
-        );
+    }
+    let sort = tables.sort(FILE_TABLE, None);
+    if let Some(s) = sort {
+        list.sort_by(|a, b| {
+            s.apply(match s.col {
+                "time" => a.e.ts_ms.cmp(&b.e.ts_ms),
+                "direction" => a.upload.cmp(&b.upload),
+                "filename" => cmp_loose(&a.filename, &b.filename),
+                "size" => cmp_loose(&a.size, &b.size),
+                "route" => cmp_loose(&a.route, &b.route),
+                "status" => cmp_loose(&a.status, &b.status),
+                _ => std::cmp::Ordering::Equal,
+            })
+        });
     }
 
-    if shown == 0 {
-        body = body.child(
-            div()
-                .p_8()
-                .flex()
-                .justify_center()
-                .text_sm()
-                .text_color(muted())
-                .child(
-                    "No file transfers yet. Copy files between this computer and a remote desktop.",
-                ),
-        );
-    }
+    let keys: Vec<SharedString> = list.iter().map(|r| entry_key(r.e)).collect();
+    let ticked = picked(tables, FILE_TABLE, &keys);
+    let lines: Vec<String> = list
+        .iter()
+        .filter(|r| ticked.contains(&entry_key(r.e)))
+        .map(|r| {
+            format!(
+                "{},{},{},{},{},{}",
+                logs::format_time(r.e.ts_ms),
+                r.filename,
+                if r.upload { "upload" } else { "download" },
+                r.size,
+                r.route,
+                r.status
+            )
+        })
+        .collect();
+    let bulk = vec![copy_csv_button(
+        "log-file-bulk-copy",
+        "timestamp,filename,direction,size,route,status",
+        lines,
+        cx,
+    )];
+
+    let rows: Vec<Row> = list
+        .iter()
+        .map(|r| {
+            let status_color = if r.status.eq_ignore_ascii_case("completed") {
+                ok()
+            } else {
+                warn()
+            };
+            Row::new(
+                entry_key(r.e),
+                vec![
+                    cell_text(logs::format_time(r.e.ts_ms), muted(), true),
+                    if r.upload {
+                        tint_pill("↗ Upload", accent())
+                    } else {
+                        tint_pill("↙ Download", muted())
+                    },
+                    cell_text(r.filename.clone(), text(), true),
+                    cell_text(r.size.clone(), muted(), false),
+                    cell_text(r.route.clone(), muted(), false),
+                    crate::components::table::cell_status(r.status.clone(), status_color),
+                ],
+            )
+        })
+        .collect();
+    let table = data_table(
+        Table::new(FILE_TABLE, &FILE_COLS)
+            .rows(rows)
+            .sort(sort)
+            .selectable(bulk)
+            .quick_select(
+                "Completed",
+                status_keys(&list, |r| r.e, |r| &r.status, "completed"),
+            )
+            .quick_select(
+                "Interrupted",
+                status_keys(&list, |r| r.e, |r| &r.status, "interrupted"),
+            )
+            .quick_select(
+                "Uploads",
+                list.iter()
+                    .filter(|r| r.upload)
+                    .map(|r| entry_key(r.e))
+                    .collect(),
+            )
+            .quick_select(
+                "Downloads",
+                list.iter()
+                    .filter(|r| !r.upload)
+                    .map(|r| entry_key(r.e))
+                    .collect(),
+            )
+            .row_height(48.)
+            .empty("No file transfers yet. Copy files between this computer and a remote desktop."),
+        tables,
+        cx,
+    );
 
     let (title, subtitle) = heading(LogKind::File);
     div()
@@ -391,14 +462,13 @@ fn file_logs_view(
                         })),
                 ),
         )
-        .child(card().w_full().flex().flex_col().child(body))
+        .child(table)
 }
 
 /// Security & Telemetry Alarms card list view.
 fn alarm_logs_view(
     entries: &[logs::Entry],
     filter: &str,
-    confirm_clear: bool,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let mut cards = div().flex().flex_col().gap_3();
@@ -508,25 +578,11 @@ fn alarm_logs_view(
                 .gap_4()
                 .child(title_with_info("log-file-info", title, subtitle))
                 .child(
-                    Button::new(
-                        "alarm-ack-all",
-                        if confirm_clear {
-                            "Confirm Acknowledge"
-                        } else {
-                            "✓ Acknowledge All"
-                        },
-                    )
-                    .on_click(cx.listener(|this, _e, _w, cx| {
-                        if this.confirm_clear {
-                            logs::clear(LogKind::Alarm);
-                            this.confirm_clear = false;
-                            this.state.status = "All alarms acknowledged.".into();
-                            this.refresh_logs();
-                        } else {
-                            this.confirm_clear = true;
-                        }
-                        cx.notify();
-                    })),
+                    Button::new("alarm-ack-all", "Acknowledge All")
+                        .icon("check")
+                        .on_click(cx.listener(|this, _e, _w, cx| {
+                            this.ask_clear_log(LogKind::Alarm, cx);
+                        })),
                 ),
         )
         .child(cards)
@@ -536,7 +592,6 @@ fn alarm_logs_view(
 fn console_logs_view(
     entries: &[logs::Entry],
     filter: &str,
-    confirm_clear: bool,
     console_input: Entity<TextInput>,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
@@ -680,24 +735,12 @@ fn console_logs_view(
                         ))
                         .child(toolbar_button_dyn(
                             "logs-clear".into(),
-                            if confirm_clear {
-                                "Confirm Clear"
-                            } else {
-                                "Clear"
-                            },
+                            "Clear",
                             true,
                             cx.listener(|this, _e, _w, cx| {
                                 if let Screen::Logs(k) = this.nav.screen {
-                                    if this.confirm_clear {
-                                        logs::clear(k);
-                                        this.confirm_clear = false;
-                                        this.state.status = "Console log cleared.".into();
-                                    } else {
-                                        this.confirm_clear = true;
-                                    }
-                                    this.refresh_logs();
+                                    this.ask_clear_log(k, cx);
                                 }
-                                cx.notify();
                             }),
                         )),
                 ),
@@ -722,18 +765,18 @@ pub fn logs_view(
     entries: &[logs::Entry],
     filter: &str,
     log_filter: usize,
-    confirm_clear: bool,
     console_input: Entity<TextInput>,
+    tables: &Tables,
     cx: &mut Context<NexDeskApp>,
 ) -> AnyElement {
     match kind {
         LogKind::Connection => {
-            connection_logs_view(entries, filter, log_filter, cx).into_any_element()
+            connection_logs_view(entries, filter, log_filter, tables, cx).into_any_element()
         }
-        LogKind::File => file_logs_view(entries, filter, cx).into_any_element(),
-        LogKind::Alarm => alarm_logs_view(entries, filter, confirm_clear, cx).into_any_element(),
+        LogKind::File => file_logs_view(entries, filter, tables, cx).into_any_element(),
+        LogKind::Alarm => alarm_logs_view(entries, filter, cx).into_any_element(),
         LogKind::Console => {
-            console_logs_view(entries, filter, confirm_clear, console_input, cx).into_any_element()
+            console_logs_view(entries, filter, console_input, cx).into_any_element()
         }
     }
 }

@@ -13,4 +13,5 @@ pub mod profiles;
 pub mod rdpfile;
 pub mod scale;
 pub mod settings;
+pub mod totp;
 pub mod vault;

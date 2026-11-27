@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::components::{
-    form_checkbox, form_error, form_field, form_footer, form_modal, form_row, form_select,
-    form_select_option,
+    form_error, form_field, form_footer, form_icon_checkbox, form_icon_field, form_icon_select,
+    form_modal, form_modal_titled, form_panel, form_row, form_select, form_select_option,
 };
 
 pub(super) fn shortcut_sections() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
@@ -277,11 +277,28 @@ const RES_PRESETS: [(u16, u16, &str); 4] = [
     (1280, 720, "1280×720"),
 ];
 
-pub(super) fn editor_dialog(ed: &Editor, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
-    let title = if ed.original.is_some() {
-        "Edit Remote Connection"
+pub(super) fn editor_dialog(
+    ed: &Editor,
+    books: &AddressBooks,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    let (title, subtitle) = if ed.original.is_some() {
+        (
+            "Edit Remote Connection",
+            "Update endpoint credentials, display stream, and session hooks",
+        )
     } else {
-        "New Remote Connection"
+        (
+            "New Remote Connection",
+            "Configure endpoint credentials, display stream, and session hooks",
+        )
+    };
+
+    let violet = gpui::rgb(0xa78bfa);
+    let keychain = if cfg!(target_os = "macos") {
+        "Save password in macOS Keychain"
+    } else {
+        "Save password in Keychain Vault"
     };
 
     let w_val = ed.width.read(cx).value().trim().to_string();
@@ -321,37 +338,105 @@ pub(super) fn editor_dialog(ed: &Editor, cx: &mut Context<NexDeskApp>) -> impl I
         })
         .collect();
 
+    let mut group_options: Vec<gpui::AnyElement> = vec![form_select_option(
+        "group-none",
+        "No group",
+        ed.group.is_none(),
+        Box::new(cx.listener(|this, _e, _w, cx| this.set_editor_group(None, cx))),
+    )];
+    for (i, book) in books.books.iter().enumerate() {
+        let name = book.name.clone();
+        group_options.push(form_select_option(
+            format!("group-{i}"),
+            book.name.clone(),
+            ed.group.as_deref() == Some(book.name.as_str()),
+            Box::new(cx.listener(move |this, _e, _w, cx| {
+                this.set_editor_group(Some(name.clone()), cx);
+            })),
+        ));
+    }
+    let group_label = ed.group.clone().unwrap_or_else(|| "No group".to_string());
+
+    let keychain_hint = if ed.vault_unlocked {
+        "Offer to keep this connection's password in the encrypted vault, so you are not asked \
+         for it every time. Turn off to remove a password already saved for this connection."
+    } else {
+        "The vault is locked. Unlock it from the Vault page to store passwords for connections."
+    };
+
     let body = div()
         .flex()
         .flex_col()
-        .gap_3p5()
+        .gap_4()
         .child(
             form_row()
-                .child(form_field("Display Name", ed.name.clone()))
+                .child(form_icon_field(
+                    "ed-name",
+                    "tag",
+                    accent(),
+                    "Display Name",
+                    None,
+                    "Label shown in your connection list. Defaults to the host when left empty.",
+                    "monitor",
+                    ed.name.clone(),
+                ))
                 .child(
-                    form_field("Domain (optional)", ed.domain.clone())
-                        .flex_none()
-                        .w(px(170.)),
+                    form_icon_field(
+                        "ed-domain",
+                        "globe",
+                        muted(),
+                        "Domain",
+                        Some("(optional)"),
+                        "Windows domain or workgroup used to sign in, for example CORP.",
+                        "briefcase",
+                        ed.domain.clone(),
+                    )
+                    .flex_none()
+                    .w(px(230.)),
                 ),
         )
         .child(
             form_row()
-                .child(form_field("Host / IP Address", ed.host.clone()))
-                .child(form_field("Username", ed.user.clone())),
+                .child(form_icon_field(
+                    "ed-host",
+                    "network",
+                    ok(),
+                    "Host / IP Address",
+                    None,
+                    "Name or address of the remote computer. Add :port if it is not the default 3389.",
+                    "connections",
+                    ed.host.clone(),
+                ))
+                .child(form_icon_field(
+                    "ed-user",
+                    "user",
+                    violet,
+                    "Username",
+                    None,
+                    "Account used to sign in on the remote computer.",
+                    "user",
+                    ed.user.clone(),
+                )),
         )
         .child(
             form_row()
-                .child(form_select(
+                .child(form_icon_select(
                     "ed-proto",
+                    "shield",
+                    accent(),
                     "Protocol",
+                    "Connection protocol. RDP is the one supported for saved connections today.",
                     "RDP",
                     false,
                     Box::new(|_e, _w, _cx| {}),
                     vec![],
                 ))
-                .child(form_select(
+                .child(form_icon_select(
                     "ed-res",
+                    "maximize",
+                    accent_hover(),
                     "Resolution",
+                    "Size of the remote desktop. Pick a preset or set a custom size under Advanced.",
                     res_label,
                     ed.open_dropdown == Some("res"),
                     Box::new(cx.listener(|this, _e, _w, cx| {
@@ -359,17 +444,154 @@ pub(super) fn editor_dialog(ed: &Editor, cx: &mut Context<NexDeskApp>) -> impl I
                     })),
                     res_options,
                 ))
-                .child(form_select(
+                .child(form_icon_select(
                     "ed-speed",
+                    "sparkles",
+                    warn(),
                     "Quality",
+                    "Trades visual effects for speed. Use Slow network on VPN or mobile links.",
                     ed.speed.label(),
                     ed.open_dropdown == Some("speed"),
                     Box::new(cx.listener(|this, _e, _w, cx| {
                         this.toggle_editor_dropdown("speed", cx);
                     })),
                     speed_options,
+                ))
+                .child(form_icon_select(
+                    "ed-group",
+                    "layers",
+                    ok(),
+                    "Group",
+                    "Address book this connection is filed under. Manage books on the Books page.",
+                    group_label,
+                    ed.open_dropdown == Some("group"),
+                    Box::new(cx.listener(|this, _e, _w, cx| {
+                        this.toggle_editor_dropdown("group", cx);
+                    })),
+                    group_options,
                 )),
         )
+        .child(
+            form_panel().child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_5()
+                            .child(form_icon_checkbox(
+                                "ed-clipboard",
+                                "clipboard",
+                                accent(),
+                                "Redirect clipboard",
+                                "Share copy and paste between this computer and the remote desktop.",
+                                ed.clipboard,
+                                true,
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_flag("clipboard", cx);
+                                })),
+                            ))
+                            .child(form_icon_checkbox(
+                                "ed-fullscreen",
+                                "maximize",
+                                accent(),
+                                "Start in full screen",
+                                "Open the session full screen. Ctrl+Alt+Break toggles it later.",
+                                ed.fullscreen,
+                                true,
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_flag("fullscreen", cx);
+                                })),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("ed-advanced-toggle")
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(muted())
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(text()))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_editor_advanced(cx);
+                            }))
+                            .child(if ed.advanced {
+                                "Hide advanced"
+                            } else {
+                                "Advanced"
+                            })
+                            .child(ico(
+                                if ed.advanced {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                12.,
+                                muted(),
+                            )),
+                    ),
+            ),
+        )
+        .when(ed.advanced, |d| {
+            d.child(
+                form_panel()
+                    .child(
+                        form_row()
+                            .child(form_icon_field(
+                                "ed-width",
+                                "move-horizontal",
+                                muted(),
+                                "Custom Width",
+                                None,
+                                "Desktop width in pixels (minimum 200).",
+                                "move-horizontal",
+                                ed.width.clone(),
+                            ))
+                            .child(form_icon_field(
+                                "ed-height",
+                                "move-vertical",
+                                muted(),
+                                "Custom Height",
+                                None,
+                                "Desktop height in pixels (minimum 200).",
+                                "move-vertical",
+                                ed.height.clone(),
+                            )),
+                    )
+                    .child(
+                        form_row()
+                            .child(form_icon_field(
+                                "ed-pre",
+                                "terminal",
+                                ok(),
+                                "Before connect",
+                                None,
+                                "Program run before connecting, for example to start a VPN. \
+                                 If it fails, the connection is not started.",
+                                "terminal",
+                                ed.pre_cmd.clone(),
+                            ))
+                            .child(form_icon_field(
+                                "ed-post",
+                                "plug-off",
+                                danger(),
+                                "After disconnect",
+                                None,
+                                "Program run after the session ends, for example to stop a VPN.",
+                                "plug-off",
+                                ed.post_cmd.clone(),
+                            )),
+                    ),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -377,96 +599,210 @@ pub(super) fn editor_dialog(ed: &Editor, cx: &mut Context<NexDeskApp>) -> impl I
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .pt_1()
+                .child(form_icon_checkbox(
+                    "ed-save-password",
+                    "key",
+                    warn(),
+                    keychain,
+                    keychain_hint,
+                    ed.save_password,
+                    ed.vault_unlocked,
+                    Box::new(cx.listener(|this, _e, _w, cx| {
+                        this.toggle_editor_flag("save-password", cx);
+                    })),
+                ))
                 .child(
                     div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_4()
-                        .child(form_checkbox(
-                            "clipboard",
-                            "Redirect clipboard",
-                            ed.clipboard,
-                            Box::new(cx.listener(|this, _e, _w, cx| {
-                                this.toggle_editor_flag("clipboard", cx);
-                            })),
-                        ))
-                        .child(form_checkbox(
-                            "fullscreen",
-                            "Start in full screen",
-                            ed.fullscreen,
-                            Box::new(cx.listener(|this, _e, _w, cx| {
-                                this.toggle_editor_flag("fullscreen", cx);
-                            })),
-                        )),
-                )
-                .child(
-                    div()
-                        .id("ed-advanced-toggle")
-                        .flex()
-                        .items_center()
-                        .gap_1()
+                        .font_family("Monospace")
                         .text_xs()
-                        .text_color(muted())
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(text()))
-                        .on_click(cx.listener(|this, _e, _w, cx| {
-                            this.toggle_editor_advanced(cx);
-                        }))
-                        .child(if ed.advanced {
-                            "Hide advanced"
+                        .text_color(if ed.vault_unlocked && ed.save_password {
+                            ok()
                         } else {
-                            "Advanced"
+                            dim()
                         })
-                        .child(ico(
-                            if ed.advanced {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                            12.,
-                            muted(),
-                        )),
+                        .child("XChaCha20 Protected"),
                 ),
         )
-        .when(ed.advanced, |d| {
-            d.child(
-                div()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border())
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        form_row()
-                            .child(form_field("Custom Width", ed.width.clone()))
-                            .child(form_field("Custom Height", ed.height.clone())),
-                    )
-                    .child(
-                        form_row()
-                            .child(form_field("Before connect", ed.pre_cmd.clone()))
-                            .child(form_field("After disconnect", ed.post_cmd.clone())),
-                    ),
-            )
-        })
         .when_some(ed.error.clone(), |d, err| d.child(form_error(err)));
 
-    modal_overlay(form_modal(
+    modal_overlay(form_modal_titled(
         "editor-modal",
-        520.,
+        660.,
         "monitor",
         title,
+        subtitle,
         Box::new(cx.listener(|this, _e, _w, cx| this.cancel_editor(cx))),
         body,
-        form_footer(
-            "editor",
-            "Save Profile",
-            |this, _w, cx| this.cancel_editor(cx),
-            |this, _w, cx| this.save_editor(cx),
-            cx,
-        ),
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("editor-cancel", "Cancel")
+                    .height(36.)
+                    .on_click(cx.listener(|this, _e, _w, cx| this.cancel_editor(cx))),
+            )
+            .child(
+                Button::new("editor-save", "Save Profile")
+                    .icon("check-circle")
+                    .primary()
+                    .height(36.)
+                    .on_click(cx.listener(|this, _e, _w, cx| this.save_editor(cx))),
+            ),
+    ))
+}
+
+/// "Add Secret" / "Edit Secret": a password, token or 2FA key stored encrypted in the vault.
+pub(super) fn item_dialog(ed: &ItemEditor, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+    let violet = gpui::rgb(0xa78bfa);
+    let editing = ed.id.is_some();
+    let category_options: Vec<gpui::AnyElement> = SECRET_CATEGORIES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            form_select_option(
+                format!("secret-cat-{i}"),
+                *name,
+                ed.category == i,
+                Box::new(cx.listener(move |this, _e, _w, cx| this.set_item_category(i, cx))),
+            )
+        })
+        .collect();
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(
+            form_row()
+                .child(form_icon_field(
+                    "sec-title",
+                    "tag",
+                    accent(),
+                    "Title",
+                    None,
+                    "How this secret is listed, for example Work email or GitHub.",
+                    "key",
+                    ed.title.clone(),
+                ))
+                .child(
+                    form_icon_select(
+                        "sec-category",
+                        "layers",
+                        ok(),
+                        "Category",
+                        "Groups secrets under the tabs on the Vault page.",
+                        SECRET_CATEGORIES[ed.category.min(SECRET_CATEGORIES.len() - 1)],
+                        ed.open_dropdown,
+                        Box::new(cx.listener(|this, _e, _w, cx| this.toggle_item_dropdown(cx))),
+                        category_options,
+                    )
+                    .flex_none()
+                    .w(px(200.)),
+                ),
+        )
+        .child(
+            form_row()
+                .child(form_icon_field(
+                    "sec-user",
+                    "user",
+                    violet,
+                    "Username",
+                    Some("(optional)"),
+                    "Account name or e-mail address the password belongs to.",
+                    "user",
+                    ed.username.clone(),
+                ))
+                .child(form_icon_field(
+                    "sec-url",
+                    "globe",
+                    muted(),
+                    "Site / Host",
+                    Some("(optional)"),
+                    "Where it is used: a web address, server name or app.",
+                    "network",
+                    ed.url.clone(),
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_end()
+                .gap_2()
+                .child(form_icon_field(
+                    "sec-secret",
+                    "key",
+                    warn(),
+                    "Password / Secret",
+                    None,
+                    "The password, token or key to keep. It is stored encrypted and never shown until you ask.",
+                    "lock",
+                    ed.secret.clone(),
+                ))
+                .child(
+                    Button::new("sec-eye", if ed.reveal { "Hide" } else { "Show" })
+                        .icon(if ed.reveal { "eye-off" } else { "eye" })
+                        .height(40.)
+                        .on_click(cx.listener(|this, _e, _w, cx| this.toggle_item_reveal(cx))),
+                )
+                .child(
+                    Button::new("sec-generate", "Generate")
+                        .icon("sparkles")
+                        .height(40.)
+                        .on_click(
+                            cx.listener(|this, _e, _w, cx| this.generate_item_password(cx)),
+                        ),
+                ),
+        )
+        .child(
+            form_row()
+                .child(form_icon_field(
+                    "sec-totp",
+                    "shield",
+                    ok(),
+                    "2FA key",
+                    Some("(optional)"),
+                    "The setup key from the site's two-factor page, or its otpauth:// link. The vault then shows the live 6-digit code.",
+                    "lock",
+                    ed.totp.clone(),
+                ))
+                .child(form_icon_field(
+                    "sec-notes",
+                    "tag",
+                    muted(),
+                    "Notes",
+                    Some("(optional)"),
+                    "Anything else worth keeping with this secret. Stored encrypted too.",
+                    "terminal",
+                    ed.notes.clone(),
+                )),
+        )
+        .when_some(ed.error.clone(), |d, err| d.child(form_error(err)));
+
+    modal_overlay(form_modal_titled(
+        "secret-modal",
+        660.,
+        "key",
+        if editing { "Edit Secret" } else { "Add Secret" },
+        "Stored in your encrypted vault (XChaCha20-Poly1305)",
+        Box::new(cx.listener(|this, _e, _w, cx| this.cancel_item_editor(cx))),
+        body,
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("secret-cancel", "Cancel")
+                    .height(36.)
+                    .on_click(cx.listener(|this, _e, _w, cx| this.cancel_item_editor(cx))),
+            )
+            .child(
+                Button::new("secret-save", "Save Secret")
+                    .icon("check-circle")
+                    .primary()
+                    .height(36.)
+                    .on_click(cx.listener(|this, _e, _w, cx| this.save_item_editor(cx))),
+            ),
     ))
 }
 
@@ -538,4 +874,158 @@ pub(super) fn client_dialog(
             cx,
         ),
     ))
+}
+
+// ============================================================================
+// Confirmation alert
+// ============================================================================
+
+/// Destructive-action alert: warning icon, title, message, the affected names and
+/// Cancel / confirm buttons. Esc cancels; Enter deliberately does nothing here.
+pub(super) fn confirm_dialog(d: &ConfirmDialog, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+    const W: f32 = 420.;
+    const SHOW: usize = 5;
+    let more = d.items.len().saturating_sub(SHOW);
+
+    let has_items = !d.items.is_empty();
+    let mut list = div()
+        .w_full()
+        .max_h(px(170.))
+        .p(px(6.))
+        .rounded(px(10.))
+        .bg(panel_2())
+        .border_1()
+        .border_color(border())
+        .flex()
+        .flex_col()
+        .gap(px(2.));
+    for name in d.items.iter().take(SHOW) {
+        list = list.child(
+            div()
+                .h(px(28.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(ico(d.item_icon, 13., muted()))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text())
+                        .truncate()
+                        .child(name.clone()),
+                ),
+        );
+    }
+    if more > 0 {
+        list = list.child(
+            div()
+                .px(px(8.))
+                .py(px(4.))
+                .text_size(px(11.))
+                .text_color(dim())
+                .child(format!("and {more} more")),
+        );
+    }
+
+    let cancel = div()
+        .id("confirm-cancel")
+        .h(px(34.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .bg(panel_2())
+        .border_1()
+        .border_color(border())
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(text())
+        .cursor_pointer()
+        .hover(|s| s.bg(hover()))
+        .on_click(cx.listener(|this, _e, w, cx| this.cancel_confirm(w, cx)))
+        .child("Cancel");
+    let accept = div()
+        .id("confirm-accept")
+        .h(px(34.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(8.))
+        .bg(danger())
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(gpui::white())
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.9))
+        .on_click(cx.listener(|this, _e, w, cx| this.accept_confirm(w, cx)))
+        .child(ico(d.confirm_icon, 14., gpui::white().into()))
+        .child(d.confirm_label.clone());
+
+    modal_overlay(
+        modal_card(W, popover(), 16.)
+            .font_family(crate::components::table::UI_FONT)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(44.))
+                            .rounded_full()
+                            .bg(danger_soft())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(ico("log-alarm", 20., danger())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(text())
+                                    .child(d.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(muted())
+                                    .child(d.message.clone()),
+                            ),
+                    ),
+            )
+            .when(has_items, |d| d.child(list))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(dim())
+                            .child("Esc to cancel"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(cancel)
+                            .child(accept),
+                    ),
+            ),
+    )
 }

@@ -28,7 +28,11 @@ pub fn dot(
         .opacity(0.92)
         .hover(|s| s.opacity(1.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |_this, _e, window, _cx| action(window)))
+        .on_click(cx.listener(move |this, _e, window, _cx| {
+            // The close dot removes the window without asking `on_window_should_close`.
+            this.save_window_size();
+            action(window)
+        }))
 }
 
 /// The close dot of a popup.
@@ -229,6 +233,7 @@ pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -
             |this, _w, cx| {
                 let v = !this.sidebar_collapsed;
                 this.sidebar_collapsed = v;
+                this.sidebar_hover = None;
                 this.update_settings(cx, |s| s.sidebar_collapsed = v);
             },
         ))

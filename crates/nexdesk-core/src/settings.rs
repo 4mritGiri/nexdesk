@@ -89,6 +89,11 @@ pub struct Settings {
     pub prefer_x11: bool,
     /// After dropping files on a session, press Ctrl+V on the remote automatically.
     pub drop_paste: bool,
+    /// Manager window size when it was last closed (0 = use the default size).
+    pub window_width: u32,
+    pub window_height: u32,
+    /// Manager window was maximized when it was last closed.
+    pub window_maximized: bool,
 }
 
 impl Default for Settings {
@@ -104,6 +109,9 @@ impl Default for Settings {
             native_frame: false,
             prefer_x11: false,
             drop_paste: true,
+            window_width: 0,
+            window_height: 0,
+            window_maximized: false,
         }
     }
 }
@@ -140,6 +148,9 @@ impl Settings {
                 "native_frame" => s.native_frame = b(v, s.native_frame),
                 "prefer_x11" => s.prefer_x11 = b(v, s.prefer_x11),
                 "drop_paste" => s.drop_paste = b(v, s.drop_paste),
+                "window_width" => s.window_width = v.parse().unwrap_or(s.window_width),
+                "window_height" => s.window_height = v.parse().unwrap_or(s.window_height),
+                "window_maximized" => s.window_maximized = b(v, s.window_maximized),
                 _ => {}
             }
         }
@@ -148,7 +159,7 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\n",
+            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\n",
             self.theme.key(),
             self.grid_view,
             self.sidebar_collapsed,
@@ -158,7 +169,10 @@ impl Settings {
             self.key_capture,
             self.native_frame,
             self.prefer_x11,
-            self.drop_paste
+            self.drop_paste,
+            self.window_width,
+            self.window_height,
+            self.window_maximized
         )
     }
 
@@ -195,6 +209,9 @@ mod tests {
             tls: TlsMode::Strict,
             key_capture: false,
             prefer_x11: true,
+            window_width: 1440,
+            window_height: 900,
+            window_maximized: true,
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

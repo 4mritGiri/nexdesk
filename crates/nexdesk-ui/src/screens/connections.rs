@@ -5,12 +5,90 @@ use gpui::{
     MouseButton, SharedString,
 };
 
+use std::collections::HashSet;
+
 use crate::{
-    app::NexDeskApp,
-    components::{badge, card, empty_card, ico, segmented, title_with_info, Button, Tone},
+    app::{HostProbes, NexDeskApp},
+    components::{
+        badge, empty_card, ico, segmented_labels,
+        table::{
+            bulk_button, cell_actions, cell_text, data_table, picked, row_action, tint_pill,
+            ActionKind, Column, Row, Table, Tables, MONO_FONT,
+        },
+        title_with_info, Button, Tone,
+    },
     theme::*,
 };
-use nexdesk_core::profiles::Profile;
+use nexdesk_core::{books::AddressBooks, logs, profiles::Profile};
+
+/// Live data shown on the cards and rows (everything comes from real state, nothing is made up).
+pub struct ConnExtras<'a> {
+    pub books: &'a AddressBooks,
+    /// Names of connections that have a password in the unlocked vault.
+    pub saved: &'a HashSet<String>,
+    pub vault_unlocked: bool,
+    pub probes: &'a HostProbes,
+    pub log: &'a [logs::Entry],
+    pub tables: &'a Tables,
+}
+
+impl ConnExtras<'_> {
+    /// First address book that holds the connection.
+    fn group_of(&self, name: &str) -> Option<&str> {
+        self.books
+            .books
+            .iter()
+            .find(|b| b.members.iter().any(|m| m == name))
+            .map(|b| b.name.as_str())
+    }
+
+    /// Text for the corner of a card: when the computer was last used from here.
+    fn last_used(&self, p: &Profile) -> String {
+        let st = logs::device_stats(self.log, p.host.trim());
+        if st.last_ts_ms == 0 {
+            return "No sessions yet".into();
+        }
+        let ago = relative_age(st.last_ts_ms);
+        if st.last_event == "Failed" {
+            format!("Failed {ago}")
+        } else {
+            format!("Used {ago}")
+        }
+    }
+}
+
+/// "5m ago", "3h ago", "2d ago" for a timestamp in milliseconds since the Unix epoch.
+pub fn relative_age(ts_ms: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(ts_ms);
+    let secs = now.saturating_sub(ts_ms) / 1000;
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{}m ago", secs / 60),
+        3600..=86_399 => format!("{}h ago", secs / 3600),
+        _ => format!("{}d ago", secs / 86_400),
+    }
+}
+
+/// Online pill and latency badge text/tones for the last probe of `host`.
+fn reach_view(
+    probes: &HostProbes,
+    host: &str,
+) -> (&'static str, gpui::Rgba, gpui::Rgba, String, Tone) {
+    match probes.latency_of(host) {
+        Some(Some(ms)) => ("Online", ok(), ok_soft(), format!("{ms} ms"), Tone::Ok),
+        Some(None) => (
+            "Offline",
+            danger(),
+            danger_soft(),
+            "no reply".into(),
+            Tone::Danger,
+        ),
+        None => ("Checking", muted(), panel_2(), "...".into(), Tone::Neutral),
+    }
+}
 
 /// Does the profile match the lower-cased search text?
 fn matches_filter(p: &Profile, filter: &str) -> bool {
@@ -36,15 +114,6 @@ fn select_handler(index: usize, cx: &mut Context<NexDeskApp>) -> SelectHandler {
         }
         cx.notify();
     }))
-}
-
-/// Small colored dot indicating online/offline status.
-fn status_dot(online: bool) -> impl IntoElement {
-    div()
-        .flex_none()
-        .size(px(7.))
-        .rounded_full()
-        .bg(if online { ok() } else { muted() })
 }
 
 /// Compact inline action link used in the selection bar.
@@ -114,17 +183,18 @@ fn profile_tile(
     p: &Profile,
     selected: bool,
     menu_open: bool,
+    x: &ConnExtras,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
-    let group_tag = if p.host.contains("192.168") {
-        "Workstation"
-    } else {
-        "Production"
-    };
-    let uptime = ["Up 14d 06h", "Up 31d 19h", "Up 42d 08h", "Up 3d 11h"][index % 4];
-    let latency = [12u32, 18, 15, 4][index % 4];
+    let group_tag = x.group_of(&p.name).map(str::to_string);
+    let uptime = x.last_used(p);
+    let (reach_label, reach_fg, reach_bg, latency_text, latency_tone) =
+        reach_view(x.probes, &p.host);
+    let keychain_saved = x.saved.contains(&p.name);
     let host_copy = p.host.clone();
     let name_copy = p.name.clone();
+    let host_ping = p.host.clone();
+    let host_wol = p.host.clone();
 
     div()
         .id(SharedString::from(format!("profile-{index}")))
@@ -150,7 +220,7 @@ fn profile_tile(
                 .items_center()
                 .gap_2()
                 .child(badge("RDP", Tone::Accent))
-                .child(badge(group_tag, Tone::Neutral))
+                .when_some(group_tag, |d, tag| d.child(badge(tag, Tone::Neutral)))
                 .child(
                     div()
                         .flex()
@@ -159,22 +229,22 @@ fn profile_tile(
                         .px_2()
                         .h(px(20.))
                         .rounded_full()
-                        .bg(ok_soft())
-                        .child(status_dot(true))
-                        .child(div().text_xs().text_color(ok()).child("Online")),
+                        .bg(reach_bg)
+                        .child(div().flex_none().size(px(7.)).rounded_full().bg(reach_fg))
+                        .child(div().text_xs().text_color(reach_fg).child(reach_label)),
                 )
                 .child(div().flex_1())
                 .child(
                     div()
                         .size(px(24.))
                         .rounded(px(6.))
-                        .bg(ok_soft())
+                        .bg(if keychain_saved { ok_soft() } else { panel_2() })
                         .border_1()
                         .border_color(border())
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(ico("lock", 11., ok())),
+                        .child(ico("lock", 11., if keychain_saved { ok() } else { dim() })),
                 )
                 .child(
                     div()
@@ -269,265 +339,334 @@ fn profile_tile(
                 .gap_2()
                 .child(badge(format!("{}×{}", p.width, p.height), Tone::Neutral))
                 .child(badge(p.speed.label(), Tone::Neutral))
-                .child(badge(format!("{latency} ms"), Tone::Ok)),
+                .child(badge(latency_text, latency_tone)),
         )
         // Card ⋮ context menu popover
         .when(menu_open, |d| {
             let name_forget = name_copy.clone();
+            // Deferred so the menu paints above the neighbouring cards instead of under them.
             d.child(
-                div()
-                    .id(SharedString::from(format!("card-menu-{index}")))
-                    .absolute()
-                    .top(px(40.))
-                    .right(px(12.))
-                    .w(px(180.))
-                    .p_1()
-                    .rounded(px(10.))
-                    .bg(popover())
-                    .border_1()
-                    .border_color(border_strong())
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(card_menu_row(
-                        format!("cm-conn-{index}"),
-                        "arrow-right",
-                        "Connect Now",
-                        accent(),
-                        "↵",
-                        cx.listener(move |this, _e, w, cx| {
-                            this.card_menu = None;
-                            this.selected_profile = Some(index);
-                            this.state.selected = Some(index);
-                            this.open_password_dialog(w, cx);
-                        }),
-                    ))
-                    .child(card_menu_row(
-                        format!("cm-ping-{index}"),
-                        "zap",
-                        "Ping Latency",
-                        ok(),
-                        "",
-                        cx.listener(move |this, _e, _w, cx| {
-                            this.card_menu = None;
-                            this.state.status = format!(
-                                "Pinged {} ({latency} ms)",
-                                this.state.profiles[index].host
-                            );
-                            cx.notify();
-                        }),
-                    ))
-                    .child(card_menu_row(
-                        format!("cm-wol-{index}"),
-                        "power",
-                        "Wake-on-LAN",
-                        warn(),
-                        "",
-                        cx.listener(|this, _e, _w, cx| {
-                            this.card_menu = None;
-                            this.state.status = "Wake-on-LAN packet sent.".into();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(card_menu_row(
-                        format!("cm-edit-{index}"),
-                        "sliders",
-                        "Edit Profile",
-                        text(),
-                        "",
-                        cx.listener(move |this, _e, w, cx| {
-                            this.card_menu = None;
-                            this.selected_profile = Some(index);
-                            this.state.selected = Some(index);
-                            this.open_editor_edit(w, cx);
-                        }),
-                    ))
-                    .child(card_menu_row(
-                        format!("cm-dup-{index}"),
-                        "copy",
-                        "Duplicate",
-                        text(),
-                        "",
-                        cx.listener(move |this, _e, w, cx| {
-                            this.card_menu = None;
-                            this.selected_profile = Some(index);
-                            this.state.selected = Some(index);
-                            this.duplicate_selected(w, cx);
-                        }),
-                    ))
-                    .child(card_menu_row(
-                        format!("cm-forget-{index}"),
-                        "key",
-                        "Forget Password",
-                        warn(),
-                        "",
-                        cx.listener(move |this, _e, _w, cx| {
-                            this.card_menu = None;
-                            this.forget_password_of(&name_forget, cx);
-                        }),
-                    ))
-                    .child(div().h(px(1.)).my_1().bg(border()))
-                    .child(card_menu_row(
-                        format!("cm-del-{index}"),
-                        "trash",
-                        "Delete Host",
-                        danger(),
-                        "",
-                        cx.listener(move |this, _e, w, cx| {
-                            this.card_menu = None;
-                            this.selected_profile = Some(index);
-                            this.state.selected = Some(index);
-                            this.delete_selected(w, cx);
-                        }),
-                    )),
+                gpui::deferred(
+                    div()
+                        .id(SharedString::from(format!("card-menu-{index}")))
+                        .absolute()
+                        .top(px(40.))
+                        .right(px(12.))
+                        .w(px(180.))
+                        .p_1()
+                        .rounded(px(10.))
+                        .bg(popover())
+                        .border_1()
+                        .border_color(border_strong())
+                        .shadow_lg()
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(card_menu_row(
+                            format!("cm-conn-{index}"),
+                            "arrow-right",
+                            "Connect Now",
+                            accent(),
+                            "↵",
+                            cx.listener(move |this, _e, w, cx| {
+                                this.card_menu = None;
+                                this.selected_profile = Some(index);
+                                this.state.selected = Some(index);
+                                this.open_password_dialog(w, cx);
+                            }),
+                        ))
+                        .child(card_menu_row(
+                            format!("cm-ping-{index}"),
+                            "zap",
+                            "Ping Latency",
+                            ok(),
+                            "",
+                            cx.listener(move |this, _e, _w, cx| {
+                                this.card_menu = None;
+                                this.ping_host(&host_ping, cx);
+                            }),
+                        ))
+                        .child(card_menu_row(
+                            format!("cm-wol-{index}"),
+                            "power",
+                            "Wake-on-LAN",
+                            warn(),
+                            "",
+                            cx.listener(move |this, _e, _w, cx| {
+                                this.card_menu = None;
+                                this.wake_host(&host_wol, cx);
+                            }),
+                        ))
+                        .child(card_menu_row(
+                            format!("cm-edit-{index}"),
+                            "sliders",
+                            "Edit Profile",
+                            text(),
+                            "",
+                            cx.listener(move |this, _e, w, cx| {
+                                this.card_menu = None;
+                                this.selected_profile = Some(index);
+                                this.state.selected = Some(index);
+                                this.open_editor_edit(w, cx);
+                            }),
+                        ))
+                        .child(card_menu_row(
+                            format!("cm-dup-{index}"),
+                            "copy",
+                            "Duplicate",
+                            text(),
+                            "",
+                            cx.listener(move |this, _e, w, cx| {
+                                this.card_menu = None;
+                                this.selected_profile = Some(index);
+                                this.state.selected = Some(index);
+                                this.duplicate_selected(w, cx);
+                            }),
+                        ))
+                        .child(card_menu_row(
+                            format!("cm-forget-{index}"),
+                            "key",
+                            "Forget Password",
+                            warn(),
+                            "",
+                            cx.listener(move |this, _e, _w, cx| {
+                                this.card_menu = None;
+                                this.ask_forget_passwords(vec![name_forget.clone()], cx);
+                            }),
+                        ))
+                        .child(div().h(px(1.)).my_1().bg(border()))
+                        .child(card_menu_row(
+                            format!("cm-del-{index}"),
+                            "trash",
+                            "Delete Host",
+                            danger(),
+                            "",
+                            cx.listener(move |this, _e, w, cx| {
+                                this.card_menu = None;
+                                this.selected_profile = Some(index);
+                                this.state.selected = Some(index);
+                                this.delete_selected(w, cx);
+                            }),
+                        )),
+                )
+                .with_priority(10),
             )
         })
 }
 
-/// Connection row in list view — matches the reference table design.
+const TABLE: &str = "connections";
+
+static COLS: [Column; 7] = [
+    Column::flex("name", "HOST NAME", 170.).grow(1.5),
+    Column::flex("endpoint", "ENDPOINT & USER", 180.).grow(1.5),
+    Column::flex("group", "ENVIRONMENT", 100.),
+    Column::flex("display", "DISPLAY", 120.),
+    Column::fixed("keychain", "KEYCHAIN", 84.),
+    Column::fixed("latency", "LATENCY", 76.),
+    Column::fixed("actions", "ACTIONS", 168.).unsorted().end(),
+];
+
+/// Ascending comparison of two profiles by table column `col`, ties by name.
+fn cmp_profiles(a: &Profile, b: &Profile, col: &str, x: &ConnExtras) -> std::cmp::Ordering {
+    let lc = |s: &str| s.to_lowercase();
+    let primary = match col {
+        "endpoint" => lc(&a.host).cmp(&lc(&b.host)),
+        "group" => {
+            let g = |p: &Profile| x.group_of(&p.name).map(lc);
+            // Ungrouped connections go last.
+            match (g(a), g(b)) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        }
+        "display" => (b.width as u32 * b.height as u32).cmp(&(a.width as u32 * a.height as u32)),
+        "keychain" => x.saved.contains(&b.name).cmp(&x.saved.contains(&a.name)),
+        "latency" => {
+            let ms = |p: &Profile| x.probes.latency_of(&p.host).flatten().unwrap_or(u32::MAX);
+            ms(a).cmp(&ms(b))
+        }
+        _ => std::cmp::Ordering::Equal,
+    };
+    primary.then_with(|| lc(&a.name).cmp(&lc(&b.name)))
+}
+
+/// Keys of the listed connections matching `f`, for the "Select only" menu.
+fn conn_keys(list: &[(usize, &Profile)], f: impl Fn(&Profile) -> bool) -> Vec<SharedString> {
+    list.iter()
+        .filter(|(_, p)| f(p))
+        .map(|(_, p)| SharedString::from(p.name.clone()))
+        .collect()
+}
+
+/// Connection row in list view.
 fn profile_row(
     index: usize,
     p: &Profile,
     selected: bool,
+    x: &ConnExtras,
     cx: &mut Context<NexDeskApp>,
-) -> impl IntoElement {
-    let group_tag = if p.host.contains("192.168") {
-        "Workstation"
-    } else {
-        "Production"
-    };
-    let latency = [12u32, 18, 15, 4][index % 4];
+) -> Row {
+    let group_tag = x.group_of(&p.name).map(str::to_string);
+    let (_, latency_fg, _, latency_text, _) = reach_view(x.probes, &p.host);
     let host_copy = p.host.clone();
-    let keychain_saved = index < 2;
+    let host_ping = p.host.clone();
+    let keychain_saved = x.saved.contains(&p.name);
 
-    div()
-        .id(SharedString::from(format!("profile-{index}")))
-        .w_full()
-        .h(px(52.))
-        .px_4()
-        .border_b_1()
-        .border_color(border())
+    let name = div()
+        .min_w_0()
         .flex()
         .items_center()
-        .gap_3()
-        .cursor_pointer()
-        .bg(if selected { accent_soft() } else { surface() })
-        .when(!selected, |d| d.hover(|s| s.bg(row_hover())))
-        .on_click(select_handler(index, cx))
-        // HOST NAME
+        .gap_2()
+        .child(badge("RDP", Tone::Accent))
         .child(
             div()
-                .flex_1()
-                .min_w(px(130.))
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(badge("RDP", Tone::Accent))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(p.name.clone()),
-                ),
-        )
-        // ENDPOINT & USER
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(145.))
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_xs()
-                .text_color(muted())
-                .font_family("Monospace")
-                .child(div().truncate().child(format!("{} · {}", p.host, p.user)))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("row-copy-{index}")))
-                        .flex_none()
-                        .p_1()
-                        .rounded(px(4.))
-                        .hover(|s| s.bg(hover()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _e, _w, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(host_copy.clone()));
-                            this.state.status = format!("Copied {host_copy}");
-                            cx.notify();
-                        }))
-                        .child(ico("copy", 11., dim())),
-                ),
-        )
-        // ENVIRONMENT
-        .child(
-            div()
-                .w(px(90.))
-                .flex_none()
-                .child(badge(group_tag, Tone::Neutral)),
-        )
-        // DISPLAY
-        .child(
-            div()
-                .w(px(125.))
-                .flex_none()
-                .text_xs()
-                .text_color(muted())
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text())
                 .truncate()
-                .child(format!("{}×{} · {}", p.width, p.height, p.speed.label())),
+                .child(p.name.clone()),
         )
-        // KEYCHAIN
+        .into_any_element();
+    let endpoint = div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_1()
         .child(
             div()
-                .w(px(72.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_xs()
-                .text_color(if keychain_saved { ok() } else { muted() })
-                .child(ico(
-                    "lock",
-                    11.,
-                    if keychain_saved { ok() } else { muted() },
-                ))
-                .child(if keychain_saved { "Saved" } else { "Prompt" }),
+                .min_w_0()
+                .text_size(px(12.))
+                .text_color(muted())
+                .font_family(MONO_FONT)
+                .truncate()
+                .child(format!("{} · {}", p.host, p.user)),
         )
-        // LATENCY
         .child(
             div()
-                .w(px(54.))
+                .id(SharedString::from(format!("row-copy-{index}")))
                 .flex_none()
-                .text_xs()
-                .font_family("Monospace")
-                .text_color(ok())
-                .child(format!("{latency} ms")),
-        )
-        // ACTION
-        .child(
-            div()
-                .w(px(88.))
-                .flex_none()
-                .flex()
-                .justify_end()
+                .p_1()
+                .rounded(px(4.))
+                .hover(|s| s.bg(hover()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    Button::new(
-                        SharedString::from(format!("row-connect-{index}")),
-                        "Connect ↗",
-                    )
-                    .primary()
-                    .height(28.)
-                    .on_click(cx.listener(move |this, _e, window, cx| {
-                        this.selected_profile = Some(index);
-                        this.state.selected = Some(index);
-                        this.open_password_dialog(window, cx);
-                    })),
-                ),
+                .on_click(cx.listener(move |this, _e, _w, cx| {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(ClipboardItem::new_string(host_copy.clone()));
+                    this.state.status = format!("Copied {host_copy}");
+                    cx.notify();
+                }))
+                .child(ico("copy", 11., dim())),
         )
+        .into_any_element();
+    let group = match group_tag {
+        Some(g) => tint_pill(g, accent()),
+        None => cell_text("—", dim(), false),
+    };
+    let keychain = div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_size(px(12.))
+        .text_color(if keychain_saved { ok() } else { muted() })
+        .child(ico(
+            "lock",
+            12.,
+            if keychain_saved { ok() } else { muted() },
+        ))
+        .child(if keychain_saved { "Saved" } else { "Prompt" })
+        .into_any_element();
+
+    let actions = cell_actions(vec![
+        row_action(
+            format!("row-connect-{index}"),
+            "monitor",
+            Some("Connect"),
+            ActionKind::Primary,
+            false,
+            cx.listener(move |this, _e, window, cx| {
+                this.selected_profile = Some(index);
+                this.state.selected = Some(index);
+                this.open_password_dialog(window, cx);
+            }),
+        )
+        .into_any_element(),
+        row_action(
+            format!("row-ping-{index}"),
+            "wifi",
+            Some("Ping"),
+            ActionKind::Quiet,
+            false,
+            cx.listener(move |this, _e, _w, cx| this.ping_host(&host_ping, cx)),
+        )
+        .into_any_element(),
+    ]);
+
+    let on_select = select_handler(index, cx);
+    Row::new(
+        SharedString::from(p.name.clone()),
+        vec![
+            name,
+            endpoint,
+            group,
+            cell_text(
+                format!("{}×{} · {}", p.width, p.height, p.speed.label()),
+                muted(),
+                false,
+            ),
+            keychain,
+            cell_text(latency_text, latency_fg, true),
+            actions,
+        ],
+    )
+    .active(selected)
+    .on_click(move |e, w, cx| on_select(e, w, cx))
+}
+
+/// Bulk actions for the ticked connections: ping, forget passwords, delete (two clicks).
+fn bulk_actions(
+    names: Vec<String>,
+    hosts: Vec<String>,
+    x: &ConnExtras,
+    cx: &mut Context<NexDeskApp>,
+) -> Vec<AnyElement> {
+    let with_pw: Vec<String> = names
+        .iter()
+        .filter(|n| x.saved.contains(*n))
+        .cloned()
+        .collect();
+    let mut out = vec![bulk_button(
+        "conn-bulk-ping",
+        "Ping",
+        "wifi",
+        false,
+        cx.listener(move |this, _e, _w, cx| {
+            for h in &hosts {
+                this.probes.ping(h);
+            }
+            this.state.status = format!("Pinging {} connection(s)...", hosts.len());
+            cx.notify();
+        }),
+    )];
+    if !with_pw.is_empty() {
+        out.push(bulk_button(
+            "conn-bulk-forget",
+            format!("Forget {} password(s)", with_pw.len()),
+            "key",
+            false,
+            cx.listener(move |this, _e, _w, cx| this.ask_forget_passwords(with_pw.clone(), cx)),
+        ));
+    }
+    out.push(bulk_button(
+        "conn-bulk-delete",
+        "Delete",
+        "trash",
+        true,
+        cx.listener(move |this, _e, _w, cx| this.ask_delete_profiles(names.clone(), cx)),
+    ));
+    out
 }
 
 /// Compact selection bar matching the reference screenshot:
@@ -535,7 +674,6 @@ fn profile_row(
 fn selection_bar(
     selected: Option<&Profile>,
     has_saved_pw: bool,
-    confirming: bool,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let has_selection = selected.is_some();
@@ -620,9 +758,10 @@ fn selection_bar(
                         muted(),
                         cx.listener(|this, _e, _w, cx| {
                             if let Some(i) = this.selected_profile {
-                                if let Some(p) = this.state.profiles.get(i) {
-                                    this.state.status = format!("Pinged {} (12 ms)", p.host);
-                                    cx.notify();
+                                if let Some(host) =
+                                    this.state.profiles.get(i).map(|p| p.host.clone())
+                                {
+                                    this.ping_host(&host, cx);
                                 }
                             }
                         }),
@@ -636,7 +775,8 @@ fn selection_bar(
                             cx.listener(|this, _e, _w, cx| {
                                 if let Some(i) = this.selected_profile {
                                     if let Some(p) = this.state.profiles.get(i) {
-                                        this.forget_password_of(&p.name.clone(), cx);
+                                        let name = p.name.clone();
+                                        this.ask_forget_passwords(vec![name], cx);
                                     }
                                 }
                             }),
@@ -646,7 +786,7 @@ fn selection_bar(
                     .child(sel_link(
                         "sel-delete",
                         "trash",
-                        if confirming { "Confirm" } else { "Delete" },
+                        "Delete",
                         danger(),
                         cx.listener(|this, _e, w, cx| this.delete_selected(w, cx)),
                     )),
@@ -671,8 +811,8 @@ pub fn connection_view(
     card_menu: Option<usize>,
     grid_view: bool,
     has_saved_pw: bool,
-    confirming_delete: bool,
     online_count: usize,
+    x: &ConnExtras,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let total = profiles.len();
@@ -681,9 +821,13 @@ pub fn connection_view(
         .enumerate()
         .filter(|(_, p)| matches_filter(p, filter))
         .filter(|(_, p)| match conn_filter {
-            2 => !p.host.contains("192.168"),
-            3 => p.host.contains("192.168"),
-            _ => true,
+            0 => true,
+            1 => x.saved.contains(&p.name),
+            n => x
+                .books
+                .books
+                .get(n - 2)
+                .map_or(true, |b| b.members.iter().any(|m| m == &p.name)),
         })
         .collect();
 
@@ -719,13 +863,28 @@ pub fn connection_view(
                 .bg(ok_soft())
                 .text_xs()
                 .text_color(ok())
-                .child(ico("shield", 10., ok()))
-                .child("Keychain Vault Active"),
+                .child(ico(
+                    "shield",
+                    10.,
+                    if x.vault_unlocked { ok() } else { muted() },
+                ))
+                .child(if x.vault_unlocked {
+                    "Keychain Vault Active"
+                } else {
+                    "Keychain Vault Locked"
+                }),
         );
 
-    let tabs = ["All", "Keychain", "Production", "Workstation"];
+    let mut tabs: Vec<SharedString> = vec!["All".into(), "Keychain".into()];
+    tabs.extend(
+        x.books
+            .books
+            .iter()
+            .map(|b| SharedString::from(b.name.clone())),
+    );
+    let conn_filter = conn_filter.min(tabs.len() - 1);
     let entity = cx.entity();
-    let filter_tabs = segmented("conn-tab", &tabs, conn_filter, move |i, _w, cx| {
+    let filter_tabs = segmented_labels("conn-tab", tabs, conn_filter, move |i, _w, cx| {
         entity.update(cx, |this, cx| {
             this.conn_filter = i;
             cx.notify();
@@ -748,54 +907,62 @@ pub fn connection_view(
                 p,
                 selected == Some(*i),
                 card_menu == Some(*i),
+                x,
                 cx,
             ));
         }
         grid.into_any_element()
     } else {
-        let mut table = div().w_full().min_w(px(800.)).flex().flex_col();
-        table = table.child(
-            div()
-                .h(px(34.))
-                .px_4()
-                .bg(panel())
-                .border_b_1()
-                .border_color(border())
-                .flex()
-                .items_center()
-                .gap_3()
-                .text_xs()
-                .text_color(muted())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(div().flex_1().min_w(px(130.)).child("HOST NAME"))
-                .child(div().flex_1().min_w(px(145.)).child("ENDPOINT & USER"))
-                .child(div().w(px(90.)).flex_none().child("ENVIRONMENT"))
-                .child(div().w(px(125.)).flex_none().child("DISPLAY"))
-                .child(div().w(px(72.)).flex_none().child("KEYCHAIN"))
-                .child(div().w(px(54.)).flex_none().child("LATENCY"))
-                .child(
-                    div()
-                        .w(px(88.))
-                        .flex_none()
-                        .flex()
-                        .justify_end()
-                        .child("ACTION"),
-                ),
-        );
-        for (i, p) in &filtered {
-            table = table.child(profile_row(*i, p, selected == Some(*i), cx));
+        let sort = x.tables.sort(TABLE, None);
+        let mut ordered = filtered.clone();
+        if let Some(s) = sort {
+            ordered.sort_by(|(_, a), (_, b)| s.apply(cmp_profiles(a, b, s.col, x)));
         }
-        card()
-            .w_full()
-            .overflow_hidden()
-            .child(
-                div()
-                    .id("conn-table-scroll")
-                    .w_full()
-                    .overflow_x_scroll()
-                    .child(table),
-            )
-            .into_any_element()
+        let keys: Vec<SharedString> = ordered
+            .iter()
+            .map(|(_, p)| SharedString::from(p.name.clone()))
+            .collect();
+        let picked_keys = picked(x.tables, TABLE, &keys);
+        let (names, hosts): (Vec<String>, Vec<String>) = ordered
+            .iter()
+            .filter(|(_, p)| picked_keys.iter().any(|k| k.as_ref() == p.name))
+            .map(|(_, p)| (p.name.clone(), p.host.clone()))
+            .unzip();
+        let bulk = bulk_actions(names, hosts, x, cx);
+        let rows: Vec<Row> = ordered
+            .iter()
+            .map(|(i, p)| profile_row(*i, p, selected == Some(*i), x, cx))
+            .collect();
+        data_table(
+            Table::new(TABLE, &COLS)
+                .rows(rows)
+                .sort(sort)
+                .selectable(bulk)
+                .quick_select(
+                    "Password saved",
+                    conn_keys(&ordered, |p| x.saved.contains(&p.name)),
+                )
+                .quick_select(
+                    "No saved password",
+                    conn_keys(&ordered, |p| !x.saved.contains(&p.name)),
+                )
+                .quick_select(
+                    "Online",
+                    conn_keys(&ordered, |p| {
+                        matches!(x.probes.latency_of(&p.host), Some(Some(_)))
+                    }),
+                )
+                .quick_select(
+                    "Offline",
+                    conn_keys(&ordered, |p| {
+                        matches!(x.probes.latency_of(&p.host), Some(None))
+                    }),
+                )
+                .row_height(56.),
+            x.tables,
+            cx,
+        )
+        .into_any_element()
     };
 
     div()
@@ -871,7 +1038,6 @@ pub fn connection_view(
                 .child(selection_bar(
                     selected_profile,
                     has_saved_pw,
-                    confirming_delete,
                     cx,
                 )),
         )

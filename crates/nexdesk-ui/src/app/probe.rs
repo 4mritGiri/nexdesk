@@ -1,0 +1,221 @@
+//! Live reachability and latency of saved connections (a TCP probe of the RDP port).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use super::*;
+
+const REPROBE_AFTER: Duration = Duration::from_secs(30);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+const MAX_IN_FLIGHT: usize = 24;
+
+type ProbeResult = (String, Option<u32>, Option<String>);
+
+/// Results of the most recent probe per host, plus the probes still running.
+pub struct HostProbes {
+    latency: HashMap<String, Option<u32>>,
+    addr: HashMap<String, String>,
+    checked: HashMap<String, Instant>,
+    in_flight: HashSet<String>,
+    /// Host whose "Ping" result should be reported in the status bar.
+    report: Option<String>,
+    tx: mpsc::Sender<ProbeResult>,
+    rx: mpsc::Receiver<ProbeResult>,
+}
+
+impl HostProbes {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            latency: HashMap::new(),
+            addr: HashMap::new(),
+            checked: HashMap::new(),
+            in_flight: HashSet::new(),
+            report: None,
+            tx,
+            rx,
+        }
+    }
+
+    /// `None`: not measured yet. `Some(None)`: no answer. `Some(Some(ms))`: reachable.
+    pub fn latency_of(&self, host: &str) -> Option<Option<u32>> {
+        self.latency.get(host.trim()).copied()
+    }
+
+    /// Mean connect time of the given hosts that answered, in milliseconds.
+    pub fn avg_latency<'a>(&self, hosts: impl Iterator<Item = &'a str>) -> Option<u32> {
+        let times: Vec<u32> = hosts.filter_map(|h| self.latency_of(h).flatten()).collect();
+        (!times.is_empty()).then(|| times.iter().sum::<u32>() / times.len() as u32)
+    }
+
+    /// Address the host name resolved to on the last probe.
+    pub fn address_of(&self, host: &str) -> Option<&str> {
+        self.addr.get(host.trim()).map(String::as_str)
+    }
+
+    /// Re-measure every host on the next frame.
+    pub fn refresh_all(&mut self) {
+        self.checked.clear();
+    }
+
+    /// Number of the given hosts that answered the last probe.
+    pub fn online_among<'a>(&self, hosts: impl Iterator<Item = &'a str>) -> usize {
+        hosts
+            .filter(|h| matches!(self.latency_of(h), Some(Some(_))))
+            .count()
+    }
+
+    /// Measure `host` again on the next frame and say what came out in the status bar.
+    pub fn ping(&mut self, host: &str) {
+        let host = host.trim().to_string();
+        self.checked.remove(&host);
+        self.report = Some(host);
+    }
+}
+
+impl NexDeskApp {
+    /// Collect finished probes and start due ones; true while a probe is still running.
+    pub(super) fn poll_probes(&mut self) -> bool {
+        while let Ok((host, ms, ip)) = self.probes.rx.try_recv() {
+            self.probes.in_flight.remove(&host);
+            self.probes.latency.insert(host.clone(), ms);
+            match ip {
+                Some(ip) => self.probes.addr.insert(host.clone(), ip),
+                None => self.probes.addr.remove(&host),
+            };
+            self.probes.checked.insert(host.clone(), Instant::now());
+            if self.probes.report.as_deref() == Some(host.as_str()) {
+                self.probes.report = None;
+                self.state.status = match ms {
+                    Some(ms) => format!("Ping {host}: {ms} ms"),
+                    None => format!("Ping {host}: no answer"),
+                };
+            }
+        }
+        if !matches!(self.nav.screen, Screen::Connections | Screen::Devices) {
+            return !self.probes.in_flight.is_empty();
+        }
+        let due: Vec<String> = self
+            .state
+            .profiles
+            .iter()
+            .map(|p| p.host.trim().to_string())
+            .filter(|h| !h.is_empty() && !self.probes.in_flight.contains(h))
+            .filter(|h| {
+                self.probes
+                    .checked
+                    .get(h)
+                    .map_or(true, |t| t.elapsed() >= REPROBE_AFTER)
+            })
+            .collect();
+        for host in due {
+            if self.probes.in_flight.len() >= MAX_IN_FLIGHT {
+                break;
+            }
+            let tx = self.probes.tx.clone();
+            let target = host.clone();
+            let spawned = std::thread::Builder::new()
+                .name("host-probe".into())
+                .spawn(move || {
+                    let probe = nexdesk_core::discover::probe_host_detail(&target, PROBE_TIMEOUT);
+                    let ms = probe
+                        .latency
+                        .map(|d| d.as_millis().min(u128::from(u32::MAX)) as u32);
+                    let _ = tx.send((target, ms, probe.ip.map(|ip| ip.to_string())));
+                });
+            if spawned.is_ok() {
+                self.probes.in_flight.insert(host);
+            }
+        }
+        !self.probes.in_flight.is_empty()
+    }
+
+    /// Wake-on-LAN for the saved connection `host`; the result goes to the status bar.
+    pub fn wake_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        self.state.status = match nexdesk_core::discover::wake_on_lan(host) {
+            Ok(msg) => msg,
+            Err(e) => e,
+        };
+        cx.notify();
+    }
+
+    /// Re-measure `host` and report it in the status bar.
+    pub fn ping_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        self.probes.ping(host);
+        self.state.status = format!("Pinging {}...", host.trim());
+        cx.notify();
+    }
+}
+
+impl NexDeskApp {
+    /// Once a second: repaint the screens that show running times and live reachability.
+    pub fn clock_tick(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.nav.screen,
+            Screen::Sessions
+                | Screen::Connections
+                | Screen::Devices
+                | Screen::Vault
+                | Screen::Remote
+        ) {
+            cx.notify();
+        }
+        self.clear_expired_clipboard(cx);
+        self.save_window_size_if_settled();
+    }
+
+    /// Bring a session window to the front.
+    pub fn focus_session(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.state.status = match self.state.sessions.focus(id) {
+            Ok(()) => format!("Session #{id} brought to the front."),
+            Err(e) => e,
+        };
+        cx.notify();
+    }
+
+    /// "+ Launch New Session": go to the saved connections to pick the computer.
+    pub fn launch_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Screen::Connections, cx);
+        if self.selected_profile.is_some() {
+            self.open_password_dialog(window, cx);
+        } else {
+            self.state.status = "Select a connection, then press Connect.".into();
+            cx.notify();
+        }
+    }
+}
+
+impl NexDeskApp {
+    /// Devices screen, "Refresh": measure everything again and reread the logs.
+    pub fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        self.probes.refresh_all();
+        self.refresh_logs();
+        self.state.status = "Refreshing endpoint status...".into();
+        cx.notify();
+    }
+
+    /// Devices screen, "Wake offline": send Wake-on-LAN to every endpoint that did not answer.
+    pub fn wake_offline(&mut self, cx: &mut Context<Self>) {
+        let offline: Vec<String> = self
+            .state
+            .profiles
+            .iter()
+            .filter(|p| matches!(self.probes.latency_of(&p.host), Some(None)))
+            .map(|p| p.host.clone())
+            .collect();
+        if offline.is_empty() {
+            self.state.status = "Nothing to wake: every endpoint answered.".into();
+        } else {
+            let sent = offline
+                .iter()
+                .filter(|h| nexdesk_core::discover::wake_on_lan(h).is_ok())
+                .count();
+            self.state.status = format!(
+                "Wake-on-LAN sent to {sent} of {} offline endpoint(s). Others have no known MAC address.",
+                offline.len()
+            );
+        }
+        cx.notify();
+    }
+}

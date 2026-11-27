@@ -2,15 +2,16 @@
 
 use gpui::{
     div, px, App, ClickEvent, Context, CursorStyle, Entity, FontWeight, IntoElement, MouseButton,
-    Window,
+    SharedString, Window,
 };
 
 use crate::{
-    app::{NexDeskApp, TextInput},
+    app::{HostProbes, NexDeskApp, TextInput},
     components::{badge, ico, icon_tile, modal_card, modal_overlay, Button, Tone, Variant},
     theme::*,
 };
 use gpui::prelude::*;
+use nexdesk_core::profiles::Profile;
 
 /// Styled text input field wrapper with focus handling.
 pub fn field(input: Entity<TextInput>, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
@@ -32,9 +33,21 @@ pub fn field(input: Entity<TextInput>, cx: &mut Context<NexDeskApp>) -> impl Int
         .child(div().w_full().child(input))
 }
 
-/// Quick-connect endpoint chip.
-fn quick_chip(name: &str, host: &str, latency: u32) -> impl IntoElement {
+/// Quick-connect chip for one saved connection: live latency, click to connect.
+fn quick_chip(
+    index: usize,
+    name: &str,
+    host: &str,
+    latency: Option<Option<u32>>,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    let (status, color) = match latency {
+        Some(Some(ms)) => (format!("{ms} ms"), ok()),
+        Some(None) => ("offline".to_string(), danger()),
+        None => ("checking".to_string(), muted()),
+    };
     div()
+        .id(SharedString::from(format!("quick-{index}")))
         .flex_1()
         .min_w(px(180.))
         .p_3()
@@ -45,22 +58,35 @@ fn quick_chip(name: &str, host: &str, latency: u32) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_between()
+        .cursor_pointer()
+        .hover(|s| s.bg(hover()))
+        .on_click(cx.listener(move |this, _e, window, cx| {
+            this.selected_profile = Some(index);
+            this.state.selected = Some(index);
+            this.open_password_dialog(window, cx);
+        }))
         .child(
             div()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .child(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
                         .child(name.to_string()),
                 )
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .text_xs()
-                        .text_color(muted())
                         .font_family("Monospace")
-                        .child(format!("{host} · {latency} ms")),
+                        .child(div().text_color(muted()).truncate().child(host.to_string()))
+                        .child(div().text_color(dim()).child("·"))
+                        .child(div().text_color(color).child(status)),
                 ),
         )
         .child(
@@ -91,6 +117,8 @@ pub fn remote_view(
     _advanced: bool,
     _chat: Vec<(bool, String)>,
     _chat_input: Entity<TextInput>,
+    profiles: &[Profile],
+    probes: &HostProbes,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     // ---- Left card: Connect to remote machine
@@ -346,15 +374,27 @@ pub fn remote_view(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("QUICK-CONNECT SAVED ENDPOINTS"),
         )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_3()
-                .child(quick_chip("MBL Desktop", "10.1.30.7", 12))
-                .child(quick_chip("SBL Desktop", "172.31.203.37", 18))
-                .child(quick_chip("Yaman Desktop", "192.168.1.149", 4)),
-        );
+        .child({
+            let mut chips = div().flex().flex_wrap().gap_3();
+            for (i, p) in profiles.iter().enumerate().take(9) {
+                chips = chips.child(quick_chip(
+                    i,
+                    &p.name,
+                    &p.host,
+                    probes.latency_of(&p.host),
+                    cx,
+                ));
+            }
+            if profiles.is_empty() {
+                chips = chips.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted())
+                        .child("No saved connections yet. Add one on the Connections page."),
+                );
+            }
+            chips
+        });
 
     // Top badge
     let tunnel_badge = div().flex().justify_end().child(

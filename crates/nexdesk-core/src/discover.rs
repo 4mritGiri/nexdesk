@@ -3,10 +3,10 @@
 //! Only the machine's own IPv4 subnets are probed (never more than one /24 per interface),
 //! only the RDP port is tried, and only when the user asks. A host counts as "found" when a
 //! TCP connection to the port succeeds; nothing is sent after connecting.
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const RDP_PORT: u16 = 3389;
 const MAX_HOSTS: usize = 254;
@@ -263,5 +263,158 @@ mod tests {
         }
         assert!(closed.results().is_empty());
         assert!(Scan::start_with(vec![], 1, Duration::from_millis(1)).is_done());
+    }
+}
+
+/// Split a profile host (`name`, `name:port`, `1.2.3.4:port`) into host and port.
+pub fn split_host_port(host: &str) -> (String, u16) {
+    let host = host.trim();
+    if host.matches(':').count() == 1 {
+        if let Some((h, p)) = host.rsplit_once(':') {
+            if let Ok(port) = p.parse::<u16>() {
+                return (h.to_string(), port);
+            }
+        }
+    }
+    (host.to_string(), RDP_PORT)
+}
+
+/// Time a TCP connection to the host takes (the RDP port unless the host names another).
+/// `None` when the host does not answer within `timeout`. Nothing is sent after connecting.
+pub fn probe_host(host: &str, timeout: Duration) -> Option<Duration> {
+    let (name, port) = split_host_port(host);
+    if name.is_empty() {
+        return None;
+    }
+    let addr = (name.as_str(), port).to_socket_addrs().ok()?.next()?;
+    let started = Instant::now();
+    TcpStream::connect_timeout(&addr, timeout).ok()?;
+    Some(started.elapsed())
+}
+
+/// Result of probing one host: the address it resolved to and the connect time, if it answered.
+pub struct Probe {
+    pub ip: Option<IpAddr>,
+    pub latency: Option<Duration>,
+}
+
+/// Like [`probe_host`], and also reports the resolved address.
+pub fn probe_host_detail(host: &str, timeout: Duration) -> Probe {
+    let (name, port) = split_host_port(host);
+    let addr = if name.is_empty() {
+        None
+    } else {
+        (name.as_str(), port).to_socket_addrs().ok().and_then(|mut a| a.next())
+    };
+    let Some(addr) = addr else {
+        return Probe { ip: None, latency: None };
+    };
+    let started = Instant::now();
+    let latency = TcpStream::connect_timeout(&addr, timeout)
+        .ok()
+        .map(|_| started.elapsed());
+    Probe { ip: Some(addr.ip()), latency }
+}
+
+/// MAC address of an IPv4 neighbour from the operating system's ARP cache.
+fn arp_lookup(ip: Ipv4Addr) -> Option<[u8; 6]> {
+    let text = std::fs::read_to_string("/proc/net/arp")
+        .ok()
+        .or_else(|| {
+            let mut cmd = std::process::Command::new("arp");
+            cmd.arg(if cfg!(windows) { "-a" } else { "-n" }).arg(ip.to_string());
+            let out = cmd.output().ok()?;
+            String::from_utf8(out.stdout).ok()
+        })?;
+    let wanted = ip.to_string();
+    text.lines()
+        .filter(|l| l.split_whitespace().any(|t| t.trim_matches(|c| c == '(' || c == ')') == wanted))
+        .flat_map(|l| l.split_whitespace())
+        .find_map(parse_mac)
+        .filter(|m| *m != [0u8; 6])
+}
+
+fn parse_mac(token: &str) -> Option<[u8; 6]> {
+    let parts: Vec<&str> = token.split(|c| c == ':' || c == '-').collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    for (slot, part) in mac.iter_mut().zip(parts) {
+        if part.is_empty() || part.len() > 2 {
+            return None;
+        }
+        *slot = u8::from_str_radix(part, 16).ok()?;
+    }
+    Some(mac)
+}
+
+/// Wake-on-LAN magic packet: six 0xFF bytes followed by the MAC sixteen times.
+pub fn magic_packet(mac: [u8; 6]) -> Vec<u8> {
+    let mut p = vec![0xFFu8; 6];
+    for _ in 0..16 {
+        p.extend_from_slice(&mac);
+    }
+    p
+}
+
+/// Send a Wake-on-LAN packet to `host`. The MAC address comes from the ARP cache, so the
+/// computer must be on this network and have been seen recently.
+pub fn wake_on_lan(host: &str) -> Result<String, String> {
+    let (name, _) = split_host_port(host);
+    let ip = (name.as_str(), 0)
+        .to_socket_addrs()
+        .map_err(|e| format!("Cannot resolve {name}: {e}"))?
+        .find_map(|a| match a.ip() {
+            IpAddr::V4(v4) => Some(v4),
+            IpAddr::V6(_) => None,
+        })
+        .ok_or_else(|| format!("{name} has no IPv4 address"))?;
+    let mac = arp_lookup(ip).ok_or_else(|| {
+        format!("No MAC address known for {ip}. Wake-on-LAN needs a computer on this network that has been seen recently.")
+    })?;
+    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    socket.set_broadcast(true).map_err(|e| e.to_string())?;
+    let packet = magic_packet(mac);
+    socket
+        .send_to(&packet, (Ipv4Addr::BROADCAST, 9))
+        .map_err(|e| format!("Could not send the packet: {e}"))?;
+    Ok(format!(
+        "Wake-on-LAN packet sent to {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+    ))
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn splits_host_and_port() {
+        assert_eq!(split_host_port("pc.lan"), ("pc.lan".into(), 3389));
+        assert_eq!(split_host_port("pc.lan:3390"), ("pc.lan".into(), 3390));
+        assert_eq!(split_host_port("fe80::1"), ("fe80::1".into(), 3389));
+    }
+
+    #[test]
+    fn probes_a_listening_port() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(probe_host(&format!("127.0.0.1:{port}"), Duration::from_secs(1)).is_some());
+    }
+
+    #[test]
+    fn magic_packet_layout() {
+        let p = magic_packet([1, 2, 3, 4, 5, 6]);
+        assert_eq!(p.len(), 102);
+        assert_eq!(&p[..6], &[0xFF; 6]);
+        assert_eq!(&p[96..], &[1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn parses_mac_tokens() {
+        assert_eq!(parse_mac("aa:bb:cc:00:11:22"), Some([0xaa, 0xbb, 0xcc, 0, 0x11, 0x22]));
+        assert_eq!(parse_mac("aa-bb-cc-00-11-22"), Some([0xaa, 0xbb, 0xcc, 0, 0x11, 0x22]));
+        assert_eq!(parse_mac("192.168.1.1"), None);
     }
 }

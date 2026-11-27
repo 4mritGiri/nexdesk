@@ -2,17 +2,24 @@
 //! Feature code lives in the sibling modules (`vault`, `remote`, `editor`, `connect`, ...).
 
 mod clients;
+mod confirm;
 mod connect;
 mod dialogs;
 mod editor;
+mod probe;
 mod remote;
 mod render;
 mod runtime;
+mod secrets;
 mod text_input;
 mod vault;
 
+pub use confirm::{ConfirmAction, ConfirmDialog};
+
 pub use clients::ClientForm;
+pub use probe::HostProbes;
 pub use runtime::run;
+pub use secrets::{CopyWhat, ItemEditor, CATEGORIES as SECRET_CATEGORIES};
 pub use text_input::{TextInput, TextInputEvent};
 
 use std::ops::Range;
@@ -86,8 +93,6 @@ pub struct NexDeskApp {
 
     /// Open "New / Edit connection" dialog, if any.
     pub editor: Option<Editor>,
-    /// Index awaiting a second click on Delete (confirmation).
-    pub pending_delete: Option<usize>,
 
     /// Sidebar shows icons only.
     pub sidebar_collapsed: bool,
@@ -100,10 +105,16 @@ pub struct NexDeskApp {
 
     // logs / devices / address books
     pub logs_open: bool,
+    /// Sidebar entry under the pointer while collapsed; drives the hover label.
+    pub sidebar_hover: Option<SharedString>,
+    /// Sort and row selection of every data table.
+    pub tables: crate::components::table::Tables,
+    /// When the window was last resized and the new size is not on disk yet.
+    window_resized_at: Option<std::time::Instant>,
     pub log_entries: Vec<logs::Entry>,
     conn_log: Vec<logs::Entry>,
+    pub probes: HostProbes,
     log_loaded: Option<std::time::Instant>,
-    pub confirm_clear: bool,
     pub books: AddressBooks,
     pub book_sel: Option<usize>,
     pub book_input: Entity<TextInput>,
@@ -112,7 +123,6 @@ pub struct NexDeskApp {
     pub clients: Clients,
     pub client_form: Option<ClientForm>,
     pub client_filter: usize,
-    pub pending_client_delete: Option<String>,
 
     pub prefs: Settings,
     pub menu_open: bool,
@@ -122,9 +132,16 @@ pub struct NexDeskApp {
     pub card_menu: Option<usize>,
     pub conn_filter: usize,
     pub vault_filter: usize,
+    /// Vault cards whose password is shown in clear text (`c:<connection>` / `i:<id>`).
+    pub vault_revealed: std::collections::HashSet<String>,
+    pub item_editor: Option<ItemEditor>,
+    /// A copied secret and when to remove it from the clipboard.
+    clipboard_clear: Option<(std::time::Instant, String)>,
     pub log_filter: usize,
     pub console_input: Entity<TextInput>,
     info_dialog: Option<InfoDialog>,
+    /// Alert asking to confirm a destructive action (delete connections, remove a client).
+    pub confirm_dialog: Option<ConfirmDialog>,
 
     // password vault
     vault: Option<Vault>,
@@ -132,11 +149,12 @@ pub struct NexDeskApp {
     vault_pw1: Entity<TextInput>,
     vault_pw2: Entity<TextInput>,
     vault_rec: Entity<TextInput>,
+    /// The vault dialog shows its secret fields in clear text.
+    vault_reveal: bool,
     vault_error: Option<String>,
     /// Recovery key to display once after creating the vault.
     vault_new_key: Option<String>,
     save_pw: bool,
-    confirm_wipe: bool,
     /// Network scan for computers with RDP enabled (Devices page).
     pub scan: Option<nexdesk_core::discover::Scan>,
 
@@ -182,7 +200,6 @@ pub struct VaultStatus {
     pub exists: bool,
     pub unlocked: bool,
     pub count: usize,
-    pub confirm_wipe: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,6 +225,14 @@ pub struct Editor {
     speed: Speed,
     open_dropdown: Option<&'static str>,
     advanced: bool,
+    /// Address book the connection is filed under (`None` = no group).
+    group: Option<String>,
+    /// Group when the dialog opened, so only a real change touches the address books.
+    group_initial: Option<String>,
+    /// Keep (or offer to keep) this connection's password in the vault.
+    save_password: bool,
+    /// The vault was unlocked when the dialog opened; without it nothing can be stored.
+    vault_unlocked: bool,
     error: Option<String>,
 }
 
@@ -232,7 +257,7 @@ impl NexDeskApp {
         let book_input = cx.new(|cx| TextInput::new(cx, false, "New address book"));
         let vault_pw1 = cx.new(|cx| TextInput::new(cx, true, "Master password"));
         let vault_pw2 = cx.new(|cx| TextInput::new(cx, true, "Repeat master password"));
-        let vault_rec = cx.new(|cx| TextInput::new(cx, false, "XXXX-XXXX-XXXX-..."));
+        let vault_rec = cx.new(|cx| TextInput::new(cx, true, "XXXX-XXXX-XXXX-..."));
         // Re-render the list while typing in the search box.
         cx.observe(&search_input, |_, _, cx| cx.notify()).detach();
 
@@ -250,7 +275,6 @@ impl NexDeskApp {
             password_input,
             password_error: None,
             editor: None,
-            pending_delete: None,
             sidebar_collapsed: prefs.sidebar_collapsed,
             grid_view: prefs.grid_view,
             history: vec![Screen::Connections],
@@ -258,10 +282,13 @@ impl NexDeskApp {
             search_open: false,
             search_input,
             logs_open: true,
+            sidebar_hover: None,
+            tables: Default::default(),
+            window_resized_at: None,
             log_entries: Vec::new(),
             conn_log: Vec::new(),
+            probes: HostProbes::new(),
             log_loaded: None,
-            confirm_clear: false,
             books: nexdesk_core::books::default_path()
                 .map(|p| AddressBooks::load(&p))
                 .unwrap_or_else(AddressBooks::in_memory),
@@ -272,7 +299,6 @@ impl NexDeskApp {
                 .unwrap_or_else(Clients::in_memory),
             client_form: None,
             client_filter: 0,
-            pending_client_delete: None,
             prefs,
             menu_open: false,
             user_menu_open: false,
@@ -281,18 +307,22 @@ impl NexDeskApp {
             card_menu: None,
             conn_filter: 0,
             vault_filter: 0,
+            vault_revealed: std::collections::HashSet::new(),
+            item_editor: None,
+            clipboard_clear: None,
             log_filter: 0,
             console_input: make_input(cx, "Type 'status', 'ping 10.1.30.7', or 'help'...", ""),
             info_dialog: None,
+            confirm_dialog: None,
             vault: None,
             vault_dialog: None,
             vault_pw1,
             vault_pw2,
             vault_rec,
+            vault_reveal: false,
             vault_error: None,
             vault_new_key: None,
             save_pw: false,
-            confirm_wipe: false,
             scan: None,
             remote_addr: make_input(cx, "Address (192.168.1.20) or 9-digit ID", ""),
             remote_probe: None,
@@ -393,7 +423,64 @@ impl NexDeskApp {
             },
         )
         .detach();
+
+        // Remember the window size: noted on every resize, written a second later
+        // (see `clock_tick`) and once more when the window closes.
+        cx.observe_window_bounds(window, |this, window, _cx| {
+            this.note_window_bounds(window);
+        })
+        .detach();
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_window, cx| {
+            let _ = weak.update(cx, |this, _cx| this.save_window_size());
+            true
+        });
         me
+    }
+
+    /// Copy the window's size into the preferences; the file is written by `save_window_size`.
+    fn note_window_bounds(&mut self, window: &Window) {
+        let (b, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) => (b, true),
+            // A full-screen window keeps the size it had before.
+            WindowBounds::Fullscreen(_) => return,
+        };
+        let (w, h) = (
+            f32::from(b.size.width).round() as u32,
+            f32::from(b.size.height).round() as u32,
+        );
+        if (w, h, maximized)
+            != (
+                self.prefs.window_width,
+                self.prefs.window_height,
+                self.prefs.window_maximized,
+            )
+        {
+            self.prefs.window_width = w;
+            self.prefs.window_height = h;
+            self.prefs.window_maximized = maximized;
+            self.window_resized_at = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Write a pending window size to the settings file.
+    pub fn save_window_size(&mut self) {
+        if self.window_resized_at.take().is_some() {
+            if let Err(e) = self.prefs.save() {
+                self.state.status = format!("Could not save window size: {e}");
+            }
+        }
+    }
+
+    /// Save the window size once resizing has settled for a second.
+    pub(crate) fn save_window_size_if_settled(&mut self) {
+        if self
+            .window_resized_at
+            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+        {
+            self.save_window_size();
+        }
     }
 
     /// Change a preference, save it and apply it immediately.
@@ -431,7 +518,6 @@ impl NexDeskApp {
             self.hist_pos = self.history.len() - 1;
             self.nav.screen = screen;
         }
-        self.confirm_clear = false;
         self.refresh_logs();
         cx.notify();
     }
@@ -496,7 +582,17 @@ impl NexDeskApp {
                 logs::clear(LogKind::Console);
                 String::new()
             }
-            other => format!("Executed diagnostic command: {other}"),
+            other if other.starts_with("ping ") => {
+                let host = other["ping ".len()..].trim();
+                match nexdesk_core::discover::probe_host(
+                    host,
+                    std::time::Duration::from_millis(1500),
+                ) {
+                    Some(d) => format!("{host} answered in {} ms", d.as_millis()),
+                    None => format!("{host} did not answer"),
+                }
+            }
+            other => format!("Unknown command: {other}. Type help."),
         };
         if !reply.is_empty() {
             logs::console(LogLevel::Info, "ok", &reply);

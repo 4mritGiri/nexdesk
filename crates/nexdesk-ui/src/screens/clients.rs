@@ -26,7 +26,7 @@ fn tier_tone(tier: Tier) -> Tone {
     }
 }
 
-fn client_card(c: &Client, pending_delete: bool, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+fn client_card(c: &Client, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
     let name = c.name.clone();
     let tone = tier_tone(c.tier);
 
@@ -141,18 +141,11 @@ fn client_card(c: &Client, pending_delete: bool, cx: &mut Context<NexDeskApp>) -
         // Delete action
         .child(
             div().flex().justify_end().child(
-                Button::new(
-                    SharedString::from(format!("client-del-{name}")),
-                    if pending_delete {
-                        "Confirm delete"
-                    } else {
-                        "Remove"
-                    },
-                )
-                .icon("trash")
-                .variant(Variant::Danger)
-                .height(28.)
-                .on_click(cx.listener(move |this, _e, _w, cx| this.remove_client(&name, cx))),
+                Button::new(SharedString::from(format!("client-del-{name}")), "Remove")
+                    .icon("trash")
+                    .variant(Variant::Danger)
+                    .height(28.)
+                    .on_click(cx.listener(move |this, _e, _w, cx| this.remove_client(&name, cx))),
             ),
         )
 }
@@ -160,7 +153,6 @@ fn client_card(c: &Client, pending_delete: bool, cx: &mut Context<NexDeskApp>) -
 pub fn clients_view(
     clients: &[Client],
     tier_filter: usize,
-    pending_delete: Option<&str>,
     filter: &str,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
@@ -189,7 +181,7 @@ pub fn clients_view(
     } else {
         let mut grid = div().flex().flex_wrap().gap_4();
         for c in shown {
-            grid = grid.child(client_card(c, pending_delete == Some(c.name.as_str()), cx));
+            grid = grid.child(client_card(c, cx));
         }
         grid.into_any_element()
     };

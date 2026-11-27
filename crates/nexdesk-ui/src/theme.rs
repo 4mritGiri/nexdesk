@@ -118,6 +118,16 @@ pub fn popover() -> Rgba {
     pick(0x161e2e, 0x383838, 0xffffff)
 }
 
+/// Sidebar hover-label background.
+pub fn tooltip_bg() -> Rgba {
+    pick(0x2b3443, 0x4a4a4a, 0x2b2f36)
+}
+
+/// Sidebar hover-label text.
+pub fn tooltip_text() -> Rgba {
+    pick(0xf1f5f9, 0xffffff, 0xffffff)
+}
+
 /// Border color.
 pub fn border() -> Rgba {
     rgba(0xffffff14)
@@ -259,6 +269,11 @@ pub fn ok_soft() -> Rgba {
 /// Soft warning background.
 pub fn warn_soft() -> Rgba {
     rgba(0xf5c45126)
+}
+
+/// Outline for amber-tinted controls.
+pub fn warn_border() -> Rgba {
+    rgba(0xf5c45155)
 }
 
 /// Soft danger background.

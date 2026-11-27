@@ -56,6 +56,99 @@ impl Render for DotTooltip {
     }
 }
 
+struct NavTooltip {
+    icon: &'static str,
+    tint: Rgba,
+    title: SharedString,
+    detail: SharedString,
+    chip: Option<(SharedString, Rgba)>,
+}
+
+impl Render for NavTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(300.))
+            .px_3()
+            .py_2p5()
+            .rounded(px(12.))
+            .bg(popover())
+            .border_1()
+            .border_color(border_strong())
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(32.))
+                    .rounded(px(9.))
+                    .bg(icon_bg())
+                    .border_1()
+                    .border_color(border())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ico(self.icon, 16., self.tint)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text())
+                                    .child(self.title.clone()),
+                            )
+                            .when_some(self.chip.clone(), |d, (label, color)| {
+                                d.child(
+                                    div()
+                                        .px_1p5()
+                                        .h(px(16.))
+                                        .rounded_full()
+                                        .bg(panel_2())
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(color)
+                                        .child(label),
+                                )
+                            }),
+                    )
+                    .child(div().text_xs().text_color(muted()).child(self.detail.clone())),
+            )
+    }
+}
+
+/// Rich tooltip for the collapsed sidebar: icon tile, title, optional status chip and a one-line hint.
+pub fn nav_tooltip(
+    icon: &'static str,
+    tint: Rgba,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    chip: Option<(String, Rgba)>,
+    cx: &mut App,
+) -> AnyView {
+    let tip = NavTooltip {
+        icon,
+        tint,
+        title: title.into(),
+        detail: detail.into(),
+        chip: chip.map(|(t, c)| (SharedString::from(t), c)),
+    };
+    cx.new(|_| tip).into()
+}
+
 /// Build a compact tooltip with a colored indicator dot for sidebar icons.
 pub fn dot_tooltip(label: impl Into<SharedString>, color: Rgba, cx: &mut App) -> AnyView {
     let label = label.into();
@@ -93,6 +186,23 @@ pub fn title_with_info(
                 .tooltip(move |_w, cx| cx.new(|_| InfoTooltip(info.clone())).into())
                 .child(ico("info", 14., muted())),
         )
+}
+
+/// Small info icon that reveals `info` on hover (for field labels).
+pub fn info_hint(id: impl Into<SharedString>, info: impl Into<SharedString>) -> impl IntoElement {
+    let info = info.into();
+    div()
+        .id(id.into())
+        .flex_none()
+        .size(px(16.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(hover()))
+        .tooltip(move |_w, cx| cx.new(|_| InfoTooltip(info.clone())).into())
+        .child(ico("info", 12., dim()))
 }
 
 /// Title with hover info icon and a row of actions on the right.
@@ -145,6 +255,17 @@ pub fn segmented(
     active: usize,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let labels: Vec<SharedString> = options.iter().map(|o| SharedString::from(*o)).collect();
+    segmented_labels(id, labels, active, on_select)
+}
+
+/// Like [`segmented`], for options that are only known at run time.
+pub fn segmented_labels(
+    id: &'static str,
+    options: Vec<SharedString>,
+    active: usize,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let on_select = Rc::new(on_select);
     let mut row = div()
         .flex_none()
@@ -156,7 +277,7 @@ pub fn segmented(
         .bg(panel())
         .border_1()
         .border_color(border());
-    for (i, label) in options.iter().enumerate() {
+    for (i, label) in options.into_iter().enumerate() {
         let on_select = on_select.clone();
         let is_active = i == active;
         row = row.child(
@@ -174,7 +295,7 @@ pub fn segmented(
                 .bg(if is_active { accent() } else { panel() })
                 .when(!is_active, |d| d.hover(|s| s.bg(hover())))
                 .on_click(move |_e, window, cx| on_select(i, window, cx))
-                .child(*label),
+                .child(label),
         );
     }
     row

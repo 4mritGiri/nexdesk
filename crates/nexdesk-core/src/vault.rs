@@ -83,6 +83,109 @@ impl From<io::Error> for VaultError {
     }
 }
 
+/// Marks a stored line as a free-standing secret (older versions read it as an odd connection name).
+const ITEM_PREFIX: &str = "\u{1}item:";
+const FIELD_SEP: char = '\u{1f}';
+
+/// A password, token or key that is not tied to a saved connection.
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub id: String,
+    /// One of the vault's categories, for example "Email" or "API / Token".
+    pub category: String,
+    pub title: String,
+    pub username: String,
+    pub url: String,
+    pub secret: Secret,
+    /// Base32 key (or `otpauth://` URI) for 2FA codes.
+    pub totp: Option<Secret>,
+    pub notes: String,
+    pub created_ms: u64,
+    pub updated_ms: u64,
+}
+
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| *c != FIELD_SEP).collect()
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl Item {
+    /// A new, empty item with a fresh random id.
+    pub fn new(category: &str) -> Item {
+        let id: [u8; 8] = random();
+        Item {
+            id: id.iter().map(|b| format!("{b:02x}")).collect(),
+            category: category.to_string(),
+            title: String::new(),
+            username: String::new(),
+            url: String::new(),
+            secret: Secret::new(""),
+            totp: None,
+            notes: String::new(),
+            created_ms: 0,
+            updated_ms: 0,
+        }
+    }
+
+    fn encode(&self) -> String {
+        [
+            clean(&self.category),
+            clean(&self.title),
+            clean(&self.username),
+            clean(&self.url),
+            clean(self.secret.expose()),
+            clean(self.totp.as_ref().map_or("", |t| t.expose())),
+            clean(&self.notes),
+            self.created_ms.to_string(),
+            self.updated_ms.to_string(),
+        ]
+        .join(&FIELD_SEP.to_string())
+    }
+
+    fn decode(id: &str, line: &str) -> Option<Item> {
+        let f: Vec<&str> = line.split(FIELD_SEP).collect();
+        if f.len() < 9 {
+            return None;
+        }
+        Some(Item {
+            id: id.to_string(),
+            category: f[0].to_string(),
+            title: f[1].to_string(),
+            username: f[2].to_string(),
+            url: f[3].to_string(),
+            secret: Secret::new(f[4]),
+            totp: (!f[5].is_empty()).then(|| Secret::new(f[5])),
+            notes: f[6].to_string(),
+            created_ms: f[7].parse().unwrap_or(0),
+            updated_ms: f[8].parse().unwrap_or(0),
+        })
+    }
+}
+
+/// A random password of `len` characters (8 to 128) from an unambiguous character set.
+pub fn generate_password(len: usize) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%^&*-_=+?";
+    let len = len.clamp(8, 128);
+    // Reject bytes above the largest multiple of the alphabet size so every character is equally likely.
+    let limit = 256 - (256 % CHARS.len());
+    let mut out = String::with_capacity(len);
+    while out.len() < len {
+        let bytes: [u8; 32] = random();
+        for b in bytes {
+            if (b as usize) < limit && out.len() < len {
+                out.push(CHARS[b as usize % CHARS.len()] as char);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Key([u8; 32]);
 
@@ -94,6 +197,7 @@ pub struct Vault {
     wrap2: [u8; WRAP_LEN],
     dk: Key,
     entries: BTreeMap<String, Secret>,
+    items: BTreeMap<String, Item>,
 }
 
 impl fmt::Debug for Vault {
@@ -236,6 +340,7 @@ impl Vault {
             wrap2: [0; WRAP_LEN],
             dk,
             entries: BTreeMap::new(),
+            items: BTreeMap::new(),
         };
         v.rewrap_master(master)?;
         let (n2, c2) = seal(&rk, b"recovery", &v.dk.0);
@@ -316,6 +421,7 @@ impl Vault {
             wrap2: w2,
             dk,
             entries: BTreeMap::new(),
+            items: BTreeMap::new(),
         };
         let aad = v.header_aad();
         // authenticate the header: it is the AAD of the body
@@ -331,7 +437,14 @@ impl Vault {
         let text = std::str::from_utf8(text).map_err(|_| VaultError::Corrupt)?;
         for line in text.lines() {
             if let Some((k, val)) = line.split_once('\t') {
-                v.entries.insert(unesc(k), Secret::new(unesc(val)));
+                let key = unesc(k);
+                if let Some(id) = key.strip_prefix(ITEM_PREFIX) {
+                    if let Some(item) = Item::decode(id, &unesc(val)) {
+                        v.items.insert(item.id.clone(), item);
+                    }
+                } else {
+                    v.entries.insert(key, Secret::new(unesc(val)));
+                }
             }
         }
         Ok(v)
@@ -366,6 +479,13 @@ impl Vault {
         let mut text = String::new();
         for (k, v) in &self.entries {
             text.push_str(&format!("{}\t{}\n", esc(k), esc(v.expose())));
+        }
+        for item in self.items.values() {
+            text.push_str(&format!(
+                "{}\t{}\n",
+                esc(&format!("{ITEM_PREFIX}{}", item.id)),
+                esc(&item.encode())
+            ));
         }
         let mut plain = Vec::with_capacity(4 + text.len() + PAD);
         plain.extend_from_slice(&(text.len() as u32).to_le_bytes());
@@ -437,6 +557,41 @@ impl Vault {
         self.entries.len()
     }
 
+    // ---- free-standing secrets (passwords, tokens, 2FA keys)
+
+    /// All secrets, sorted by title.
+    pub fn items(&self) -> Vec<Item> {
+        let mut v: Vec<Item> = self.items.values().cloned().collect();
+        v.sort_by_key(|i| i.title.to_lowercase());
+        v
+    }
+
+    pub fn item(&self, id: &str) -> Option<Item> {
+        self.items.get(id).cloned()
+    }
+
+    pub fn item_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Add or replace a secret; stamps the update time and writes the vault to disk.
+    pub fn put_item(&mut self, mut item: Item) -> Result<(), VaultError> {
+        let now = now_ms();
+        if item.created_ms == 0 {
+            item.created_ms = now;
+        }
+        item.updated_ms = now;
+        self.items.insert(item.id.clone(), item);
+        self.save()
+    }
+
+    pub fn remove_item(&mut self, id: &str) -> Result<(), VaultError> {
+        if self.items.remove(id).is_some() {
+            self.save()?;
+        }
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -451,6 +606,36 @@ mod tests {
         t: 1,
         p: 1,
     };
+
+    #[test]
+    fn items_survive_a_reopen() {
+        let path = tmp("items");
+        let (mut v, _rk) = Vault::create(&path, "correct horse", FAST).unwrap();
+        let mut it = Item::new("Email");
+        it.title = "Mail".into();
+        it.username = "me@example.com".into();
+        it.secret = Secret::new("p\tw\nd");
+        it.totp = Some(Secret::new("GEZDGNBVGY3TQOJQ"));
+        let id = it.id.clone();
+        v.put_item(it).unwrap();
+        v.set("pc", Secret::new("x")).unwrap();
+        drop(v);
+        let v = Vault::unlock(&path, "correct horse").unwrap();
+        let it = v.item(&id).unwrap();
+        assert_eq!(it.title, "Mail");
+        assert_eq!(it.secret.expose(), "p\tw\nd");
+        assert!(it.totp.is_some());
+        assert!(it.created_ms > 0 && it.updated_ms >= it.created_ms);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v.item_count(), 1);
+    }
+
+    #[test]
+    fn generated_passwords_have_the_requested_length() {
+        assert_eq!(generate_password(20).chars().count(), 20);
+        assert_eq!(generate_password(3).chars().count(), 8);
+        assert_ne!(generate_password(24), generate_password(24));
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("nexdesk-vault-{name}-{}", std::process::id()));

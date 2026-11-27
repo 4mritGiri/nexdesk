@@ -1,64 +1,89 @@
-//! Vault screen: encrypted password vault with 2FA codes and masked secrets.
+//! Vault screen: encrypted passwords, tokens and 2FA codes.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, IntoElement, SharedString};
 
 use crate::{
-    app::{NexDeskApp, VaultDlg, VaultStatus},
+    app::{CopyWhat, NexDeskApp, VaultDlg, VaultStatus, SECRET_CATEGORIES},
     components::{
-        badge, card, empty_card, ico, icon_button, icon_tile, segmented, title_with_info, Button,
+        badge, empty_card, ico, icon_button, icon_tile, segmented_labels, title_with_info, Button,
         Tone,
     },
+    screens::connections::relative_age,
     theme::*,
 };
 
-/// A saved password, identified by the connection it belongs to.
-pub struct VaultEntry {
-    pub name: String,
-    pub host: String,
-    pub user: String,
+/// One entry on the Vault screen: a free-standing secret or a connection's saved password.
+pub struct VaultCard {
+    /// `i:<id>` for a secret, `c:<connection>` for a connection password.
+    pub key: String,
+    /// Secret id when the entry can be edited here.
+    pub editable: Option<String>,
+    pub title: String,
+    pub subtitle: String,
+    pub category: String,
+    /// The password in clear text, only while the eye is on.
+    pub revealed: Option<String>,
+    /// Current 2FA code and seconds until it changes.
+    pub code: Option<(String, u64)>,
+    pub updated_ms: Option<u64>,
 }
 
-/// Category tags shown in the reference design.
-const CATEGORIES: [&str; 7] = [
-    "All",
-    "Email",
-    "Social",
-    "GitHub & Dev",
-    "RDP / Windows",
-    "SSH / Server",
-    "API / Token",
-];
-
-fn entry_category(index: usize) -> &'static str {
-    CATEGORIES[(index % (CATEGORIES.len() - 1)) + 1]
-}
-
-fn entry_tone(index: usize) -> Tone {
-    match index % 5 {
-        0 => Tone::Accent,
-        1 => Tone::Neutral,
-        2 => Tone::Ok,
-        3 => Tone::Warn,
+fn category_tone(category: &str) -> Tone {
+    match SECRET_CATEGORIES.iter().position(|c| *c == category) {
+        Some(0) => Tone::Accent,
+        Some(1) => Tone::Neutral,
+        Some(2) => Tone::Ok,
+        Some(3) => Tone::Warn,
+        Some(4) => Tone::Accent,
         _ => Tone::Neutral,
     }
 }
 
-fn fake_totp(index: usize) -> String {
-    let codes = ["731 489", "482 910", "605 192", "819 304", "— "];
-    codes[index % codes.len()].to_string()
+fn group_code(code: &str) -> String {
+    let half = code.len() / 2;
+    format!("{} {}", &code[..half], &code[half..])
 }
 
-fn fake_updated(index: usize) -> &'static str {
-    ["1h ago", "2h ago", "1d ago", "2d ago", "3d ago"][index % 5]
+fn small_link(
+    id: SharedString,
+    icon: &'static str,
+    label: &'static str,
+    danger_tone: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let color = if danger_tone { danger() } else { muted() };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_xs()
+        .text_color(color)
+        .cursor_pointer()
+        .hover(|d| d.text_color(if danger_tone { danger() } else { text() }))
+        .child(ico(icon, 12., color))
+        .child(label)
 }
 
-fn entry_card(e: VaultEntry, index: usize, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
-    let name = e.name.clone();
-    let category = entry_category(index);
-    let totp = fake_totp(index);
-    let updated = fake_updated(index);
+fn entry_card(c: VaultCard, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+    let key = c.key.clone();
+    let shown = c.revealed.is_some();
+    let dots = "••••••••••••";
+    let updated = c
+        .updated_ms
+        .filter(|t| *t > 0)
+        .map(|t| format!("Updated {}", relative_age(t)))
+        .unwrap_or_else(|| "Saved with the connection".to_string());
 
-    card()
+    let (k_eye, k_copy, k_user, k_code, k_rm) = (
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key.clone(),
+    );
+    let title_rm = c.title.clone();
+
+    let mut card = crate::components::card()
         .flex_1()
         .min_w(px(300.))
         .max_w(px(520.))
@@ -66,7 +91,6 @@ fn entry_card(e: VaultEntry, index: usize, cx: &mut Context<NexDeskApp>) -> impl
         .flex()
         .flex_col()
         .gap_3()
-        // Header: key icon + name + category badge
         .child(
             div()
                 .flex()
@@ -81,7 +105,7 @@ fn entry_card(e: VaultEntry, index: usize, cx: &mut Context<NexDeskApp>) -> impl
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
-                                .child(e.name.clone()),
+                                .child(c.title.clone()),
                         )
                         .child(
                             div()
@@ -89,12 +113,15 @@ fn entry_card(e: VaultEntry, index: usize, cx: &mut Context<NexDeskApp>) -> impl
                                 .text_color(muted())
                                 .font_family("Monospace")
                                 .truncate()
-                                .child(format!("{} · {}", e.user, e.host)),
+                                .child(if c.subtitle.is_empty() {
+                                    "no user or site".to_string()
+                                } else {
+                                    c.subtitle.clone()
+                                }),
                         ),
                 )
-                .child(badge(category, entry_tone(index))),
+                .child(badge(c.category.clone(), category_tone(&c.category))),
         )
-        // Masked password row with eye + copy
         .child(
             div()
                 .h(px(38.))
@@ -106,73 +133,133 @@ fn entry_card(e: VaultEntry, index: usize, cx: &mut Context<NexDeskApp>) -> impl
                 .bg(input_bg())
                 .border_1()
                 .border_color(border())
-                // Dots
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_sm()
-                        .text_color(muted())
-                        .child("••••••••••••"),
+                        .when(shown, |d| d.font_family("Monospace"))
+                        .text_color(if shown { text() } else { muted() })
+                        .child(c.revealed.clone().unwrap_or_else(|| dots.to_string())),
                 )
-                // Eye icon
                 .child(
                     div()
+                        .id(SharedString::from(format!("vault-eye-{key}")))
                         .flex_none()
+                        .size(px(26.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .cursor_pointer()
-                        .child(ico("eye", 15., muted())),
+                        .hover(|s| s.bg(hover()))
+                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                            this.toggle_secret_reveal(&k_eye, cx)
+                        }))
+                        .child(ico(if shown { "eye-off" } else { "eye" }, 15., muted())),
                 )
-                // Copy button
                 .child(
-                    Button::new(SharedString::from(format!("vault-copy-{}", e.name)), "Copy")
+                    Button::new(SharedString::from(format!("vault-copy-{key}")), "Copy")
                         .icon("copy")
                         .height(26.)
-                        .on_click(cx.listener(|_this, _e, _w, _cx| {})),
+                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                            this.copy_vault_value(&k_copy, CopyWhat::Password, cx)
+                        })),
                 ),
-        )
-        // 2FA code + updated + remove
-        .child(
+        );
+
+    if let Some((code, left)) = c.code.clone() {
+        card = card.child(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap_2()
+                .text_xs()
+                .child(div().text_color(muted()).child("2FA code"))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(muted())
-                        .child(format!("2FA Code: {totp}"))
-                        .child(div().text_color(dim()).child("·"))
-                        .child(format!("Updated {updated}")),
+                        .font_family("Monospace")
+                        .font_weight(FontWeight::BOLD)
+                        .text_sm()
+                        .text_color(if left <= 5 { warn() } else { ok() })
+                        .child(group_code(&code)),
                 )
+                .child(div().text_color(dim()).child(format!("{left}s")))
+                .child(div().flex_1())
                 .child(
-                    div()
-                        .id(SharedString::from(format!("vault-rm-{name}")))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(danger())
-                        .cursor_pointer()
-                        .hover(|d| d.text_color(danger()))
-                        .child(ico("trash", 12., danger()))
-                        .child("Remove")
-                        .on_click(
-                            cx.listener(move |this, _e, _w, cx| this.forget_password_of(&name, cx)),
-                        ),
+                    small_link(
+                        SharedString::from(format!("vault-code-{key}")),
+                        "copy",
+                        "Copy code",
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.copy_vault_value(&k_code, CopyWhat::Code, cx)
+                    })),
                 ),
-        )
+        );
+    }
+
+    card.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().text_xs().text_color(muted()).child(updated))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        small_link(
+                            SharedString::from(format!("vault-user-{key}")),
+                            "user",
+                            "Copy user",
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                            this.copy_vault_value(&k_user, CopyWhat::Username, cx)
+                        })),
+                    )
+                    .when_some(c.editable.clone(), |d, id| {
+                        d.child(
+                            small_link(
+                                SharedString::from(format!("vault-edit-{key}")),
+                                "sliders",
+                                "Edit",
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _e, w, cx| {
+                                    this.open_item_editor(Some(id.clone()), w, cx)
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        small_link(
+                            SharedString::from(format!("vault-rm-{key}")),
+                            "trash",
+                            "Remove",
+                            true,
+                        )
+                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                            this.ask_remove_vault_entry(&k_rm, &title_rm, cx)
+                        })),
+                    ),
+            ),
+    )
 }
 
 pub fn vault_view(
     status: VaultStatus,
-    entries: Vec<VaultEntry>,
+    cards: Vec<VaultCard>,
     filter: &str,
     vault_filter: usize,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
-    // Action buttons in header
     let actions: Vec<AnyElement> = match (status.exists, status.unlocked) {
         (false, _) => vec![icon_button(
             "vault-setup",
@@ -199,43 +286,48 @@ pub fn vault_view(
                 .into_any_element(),
             Button::new("vault-add", "+ Add Secret")
                 .primary()
-                .on_click(cx.listener(|_this, _e, _w, _cx| {}))
+                .on_click(cx.listener(|this, _e, w, cx| this.open_item_editor(None, w, cx)))
                 .into_any_element(),
         ],
     };
 
-    let shown: Vec<(usize, VaultEntry)> = entries
+    let total = cards.len();
+    let tab_names: Vec<SharedString> = std::iter::once("All")
+        .chain(SECRET_CATEGORIES.iter().copied())
+        .map(SharedString::from)
+        .collect();
+    let vault_filter = vault_filter.min(tab_names.len() - 1);
+
+    let shown: Vec<VaultCard> = cards
         .into_iter()
-        .enumerate()
-        .filter(|(i, e)| {
-            (vault_filter == 0 || entry_category(*i) == CATEGORIES[vault_filter])
+        .filter(|c| {
+            (vault_filter == 0 || c.category == SECRET_CATEGORIES[vault_filter - 1])
                 && (filter.is_empty()
-                    || [&e.name, &e.host, &e.user]
+                    || [&c.title, &c.subtitle, &c.category]
                         .iter()
                         .any(|f| f.to_lowercase().contains(filter)))
         })
         .collect();
-    let any = !shown.is_empty();
 
-    // Header badges
-    let header_badge = div().flex().items_center().gap_2().child(
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .h(px(22.))
-            .rounded_full()
-            .bg(ok_soft())
-            .text_xs()
-            .text_color(ok())
-            .child(ico("shield", 10., ok()))
-            .child("AES-256-GCM · Keychain"),
-    );
+    let header_badge = div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .h(px(22.))
+        .rounded_full()
+        .bg(ok_soft())
+        .text_xs()
+        .text_color(ok())
+        .child(ico("shield", 10., ok()))
+        .child(if status.unlocked {
+            format!("XChaCha20-Poly1305 · Argon2id · {total} stored")
+        } else {
+            "XChaCha20-Poly1305 · Argon2id · locked".to_string()
+        });
 
-    // Category filter tabs
     let entity = cx.entity();
-    let filter_tabs = segmented("vault-tab", &CATEGORIES, vault_filter, move |i, _w, cx| {
+    let filter_tabs = segmented_labels("vault-tab", tab_names, vault_filter, move |i, _w, cx| {
         entity.update(cx, |this, cx| {
             this.vault_filter = i;
             cx.notify();
@@ -243,18 +335,22 @@ pub fn vault_view(
     });
 
     let body: AnyElement = if !status.exists {
-        empty_card("No vault yet. Set one up to keep connection passwords encrypted.")
+        empty_card("No vault yet. Set one up to keep passwords, tokens and 2FA keys encrypted.")
             .into_any_element()
     } else if !status.unlocked {
-        empty_card("The vault is locked. Unlock it to manage saved passwords.").into_any_element()
-    } else if !any {
-        empty_card("No saved passwords match. Tick \"Save password\" when connecting to store one.")
+        empty_card("The vault is locked. Unlock it to see and manage your secrets.")
             .into_any_element()
+    } else if shown.is_empty() {
+        empty_card(if total == 0 {
+            "The vault is empty. Use + Add Secret, or tick Save password when you connect."
+        } else {
+            "Nothing matches this filter."
+        })
+        .into_any_element()
     } else {
-        // 2-column grid
         let mut grid = div().flex().flex_wrap().gap_4();
-        for (i, e) in shown {
-            grid = grid.child(entry_card(e, i, cx));
+        for c in shown {
+            grid = grid.child(entry_card(c, cx));
         }
         grid.into_any_element()
     };
@@ -264,7 +360,6 @@ pub fn vault_view(
         .flex()
         .flex_col()
         .gap_4()
-        // Page header
         .child(
             div()
                 .w_full()
@@ -284,7 +379,7 @@ pub fn vault_view(
                         .child(title_with_info(
                             "vault-info",
                             "Password & Secret Vault",
-                            "Store passwords, 2FA codes, and keys for Email, Facebook, GitHub, remote desktops, and servers in one place.",
+                            "Passwords, API tokens and 2FA keys, encrypted on this computer. Copied secrets are removed from the clipboard after 30 seconds.",
                         ))
                         .child(header_badge),
                 )

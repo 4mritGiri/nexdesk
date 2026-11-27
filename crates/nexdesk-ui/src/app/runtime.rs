@@ -94,12 +94,30 @@ pub fn run(engine_path: std::path::PathBuf, connect: Option<String>) {
                 KeyBinding::new("cmd-k", AppCommandPalette, None),
             ]);
 
-            let bounds = Bounds::centered(None, size(px(1120.), px(720.)), cx);
+            // Reopen at the size the window had when it was last closed, never larger
+            // than the screen and never below the minimum size.
+            let saved = nexdesk_core::settings::Settings::load();
+            let (mut w, mut h) = (1120., 720.);
+            if saved.window_width >= 760 && saved.window_height >= 480 {
+                w = saved.window_width as f32;
+                h = saved.window_height as f32;
+            }
+            if let Some(d) = cx.primary_display() {
+                let screen = d.bounds().size;
+                w = w.min(f32::from(screen.width)).max(760.);
+                h = h.min(f32::from(screen.height)).max(480.);
+            }
+            let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+            let window_bounds = if saved.window_maximized {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            };
 
             let manager = cx
                 .open_window(
                     WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        window_bounds: Some(window_bounds),
                         titlebar: None,
                         window_decorations: Some(WindowDecorations::Client),
                         window_background: WindowBackgroundAppearance::Transparent,
@@ -119,6 +137,17 @@ pub fn run(engine_path: std::path::PathBuf, connect: Option<String>) {
                     app.connect_to_profile(name, window, cx);
                 });
             }
+
+            // Repaints running times and reachability once a second.
+            cx.spawn(async move |cx| loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                cx.update(|cx| {
+                    let _ = manager.update(cx, |app, _window, cx| app.clock_tick(cx));
+                });
+            })
+            .detach();
 
             // Brings this window to the front when the session window's "+" asks, or a question needs an answer.
             #[cfg(unix)]

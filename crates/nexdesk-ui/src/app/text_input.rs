@@ -136,6 +136,14 @@ impl TextInput {
         self.content.clone()
     }
 
+    /// Show the text as bullets (`true`) or in clear (`false`).
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked != masked {
+            self.masked = masked;
+            cx.notify();
+        }
+    }
+
     pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
         self.content = value.replace(['\n', '\r'], " ");
         let end = self.content.len();

@@ -380,9 +380,7 @@ pub fn books_view(
                             .get(bi)
                             .map(|b| b.name.clone())
                             .unwrap_or_default();
-                        this.books.delete(&name);
-                        this.book_sel = None;
-                        cx.notify();
+                        this.ask_delete_book(&name, cx);
                     })),
             );
         }

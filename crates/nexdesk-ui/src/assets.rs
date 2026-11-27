@@ -63,7 +63,23 @@ icons!(
     "wifi",
     "briefcase",
     "key",
-    "lock"
+    "lock",
+    "tag",
+    "globe",
+    "network",
+    "user",
+    "sparkles",
+    "layers",
+    "terminal",
+    "plug-off",
+    "move-horizontal",
+    "move-vertical",
+    "maximize",
+    "check-circle",
+    "eye-off",
+    "tooltip-arrow",
+    "chevron-up",
+    "sort"
 );
 
 impl AssetSource for Assets {

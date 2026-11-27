@@ -97,15 +97,8 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    /// First click asks for confirmation, the second removes the client.
+    /// Ask in an alert, then remove the client (see `accept_confirm`).
     pub fn remove_client(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.pending_client_delete.as_deref() == Some(name) {
-            self.clients.remove(name);
-            self.pending_client_delete = None;
-            self.state.status = format!("Client \"{name}\" removed.");
-        } else {
-            self.pending_client_delete = Some(name.to_string());
-        }
-        cx.notify();
+        self.ask_remove_client(name, cx);
     }
 }

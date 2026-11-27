@@ -17,6 +17,8 @@ pub enum Variant {
     Quiet,
     /// Neutral with danger coloured text.
     Danger,
+    /// Amber tint with a matching outline, for power actions such as Wake-on-LAN.
+    Warn,
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -91,16 +93,17 @@ impl RenderOnce for Button {
             (true, Variant::Primary) => on_accent(),
             (true, Variant::Danger) => danger(),
             (true, Variant::Quiet) => text(),
+            (true, Variant::Warn) => warn(),
         };
-        let bg = if enabled && variant == Variant::Primary {
-            accent()
-        } else {
-            panel_2()
+        let bg = match (enabled, variant) {
+            (true, Variant::Primary) => accent(),
+            (true, Variant::Warn) => warn_soft(),
+            _ => panel_2(),
         };
-        let hover_bg = if variant == Variant::Primary {
-            accent_hover()
-        } else {
-            hover()
+        let hover_bg = match variant {
+            Variant::Primary => accent_hover(),
+            Variant::Warn => warn_border(),
+            _ => hover(),
         };
 
         div()
@@ -116,6 +119,9 @@ impl RenderOnce for Button {
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .bg(bg)
+            .when(variant == Variant::Warn, |d| {
+                d.border_1().border_color(warn_border())
+            })
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(hover_bg))

@@ -138,6 +138,59 @@ impl SessionMetrics {
     }
 }
 
+/// Snapshot of one session for display.
+#[derive(Debug, Clone)]
+pub struct SessionInfo {
+    pub id: u64,
+    pub profile: Profile,
+    pub state: SessionState,
+    /// Time since the engine was started.
+    pub elapsed: Duration,
+    pub last_error: Option<String>,
+}
+
+/// Bring the window of the process `pid` to the front, where the platform allows it.
+#[cfg(target_os = "linux")]
+fn raise_window(pid: u32) -> Result<(), String> {
+    let ok = Command::new("xdotool")
+        .args(["search", "--pid", &pid.to_string(), "windowactivate"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        Ok(())
+    } else {
+        Err("Could not raise the session window (needs xdotool on X11). Use your taskbar instead."
+            .into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn raise_window(pid: u32) -> Result<(), String> {
+    let script = format!(
+        "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
+    );
+    let ok = Command::new("osascript")
+        .args(["-e", &script])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        Ok(())
+    } else {
+        Err("Could not raise the session window.".into())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn raise_window(_pid: u32) -> Result<(), String> {
+    Err("Raising a session window is not supported on this platform.".into())
+}
+
 #[derive(Debug)]
 pub struct Session {
     pub id: u64,
@@ -193,6 +246,34 @@ impl SessionManager {
             .values()
             .map(|s| (s.id, s.profile.clone(), s.state))
             .collect()
+    }
+
+    /// All sessions with their running time, oldest first.
+    pub fn details(&self) -> Vec<SessionInfo> {
+        let g = self.inner.lock().expect("session manager poisoned");
+        let mut v: Vec<SessionInfo> = g
+            .sessions
+            .values()
+            .map(|s| SessionInfo {
+                id: s.id,
+                profile: s.profile.clone(),
+                state: s.state,
+                elapsed: s.started_wall.unwrap_or(s.created_at).elapsed(),
+                last_error: s.last_error.clone(),
+            })
+            .collect();
+        v.sort_by_key(|i| i.id);
+        v
+    }
+
+    /// Bring the session's window to the front.
+    pub fn focus(&self, id: u64) -> Result<(), String> {
+        let pid = {
+            let g = self.inner.lock().expect("session manager poisoned");
+            let s = g.sessions.get(&id).ok_or("That session has ended.")?;
+            s.child.as_ref().map(|c| c.id()).ok_or("The session has no window yet.")?
+        };
+        raise_window(pid)
     }
 
     pub fn start(

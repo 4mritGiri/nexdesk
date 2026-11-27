@@ -22,6 +22,7 @@ impl NexDeskApp {
         for i in [&self.vault_pw1, &self.vault_pw2, &self.vault_rec] {
             i.update(cx, |i, cx| i.reset(cx));
         }
+        self.set_vault_reveal(false, cx);
         self.vault_error = None;
         self.vault_dialog = Some(kind);
         let first = match kind {
@@ -39,6 +40,20 @@ impl NexDeskApp {
         for i in [&self.vault_pw1, &self.vault_pw2, &self.vault_rec] {
             i.update(cx, |i, cx| i.reset(cx));
         }
+        self.set_vault_reveal(false, cx);
+        cx.notify();
+    }
+
+    fn set_vault_reveal(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        self.vault_reveal = reveal;
+        for i in [&self.vault_pw1, &self.vault_pw2, &self.vault_rec] {
+            i.update(cx, |i, cx| i.set_masked(!reveal, cx));
+        }
+    }
+
+    /// Eye button of the vault dialog: show or hide what is typed.
+    pub fn toggle_vault_reveal(&mut self, cx: &mut Context<Self>) {
+        self.set_vault_reveal(!self.vault_reveal, cx);
         cx.notify();
     }
 
@@ -124,18 +139,14 @@ impl NexDeskApp {
 
     pub fn lock_vault(&mut self, cx: &mut Context<Self>) {
         self.vault = None;
-        self.confirm_wipe = false;
+        self.vault_revealed.clear();
+        self.item_editor = None;
         self.state.status = "Vault locked.".into();
         cx.notify();
     }
 
+    /// Remove every saved password. Only called after the confirmation alert.
     pub fn wipe_vault_passwords(&mut self, cx: &mut Context<Self>) {
-        if !self.confirm_wipe {
-            self.confirm_wipe = true;
-            cx.notify();
-            return;
-        }
-        self.confirm_wipe = false;
         if let Some(v) = self.vault.as_mut() {
             match v.clear() {
                 Ok(()) => self.state.status = "All saved passwords were deleted.".into(),
@@ -164,29 +175,11 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    /// Connections that have a password in the unlocked vault.
-    pub fn vault_entries(&self) -> Vec<crate::screens::vault::VaultEntry> {
-        let Some(v) = self.vault.as_ref() else {
-            return Vec::new();
-        };
-        self.state
-            .profiles
-            .iter()
-            .filter(|p| v.has(&p.name))
-            .map(|p| crate::screens::vault::VaultEntry {
-                name: p.name.clone(),
-                host: p.host.clone(),
-                user: p.user.clone(),
-            })
-            .collect()
-    }
-
     pub(super) fn vault_status(&self) -> VaultStatus {
         VaultStatus {
             exists: Self::vault_exists(),
             unlocked: self.vault.is_some(),
             count: self.vault.as_ref().map(|v| v.len()).unwrap_or(0),
-            confirm_wipe: self.confirm_wipe,
         }
     }
 }

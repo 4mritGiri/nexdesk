@@ -1,7 +1,9 @@
 //! Window root: layout of shell, active screen and overlays.
 
 use super::{
-    dialogs::{client_dialog, editor_dialog, info_dialog, password_dialog},
+    dialogs::{
+        client_dialog, confirm_dialog, editor_dialog, info_dialog, item_dialog, password_dialog,
+    },
     *,
 };
 use crate::shell::statusbar::status_bar;
@@ -11,7 +13,7 @@ impl Render for NexDeskApp {
         self.state.sessions.remove_finished();
 
         let profiles = self.state.profiles.clone();
-        let sessions = self.state.sessions.list();
+        let sessions = self.state.sessions.details();
         let active_sessions = sessions.len();
 
         let status: SharedString = self.state.status.clone().into();
@@ -31,7 +33,32 @@ impl Render for NexDeskApp {
         if self.scan.as_ref().map(|s| !s.is_done()).unwrap_or(false) {
             window.request_animation_frame(); // keep repainting while the scan runs
         }
-        let online_count = self.state.profiles.len(); // All shown as online for the UI demo
+        if self.poll_probes() {
+            window.request_animation_frame(); // keep polling until the reachability probes finish
+        }
+        let online_count = self
+            .probes
+            .online_among(self.state.profiles.iter().map(|p| p.host.as_str()));
+        let saved_pw: std::collections::HashSet<String> = self
+            .vault
+            .as_ref()
+            .map(|v| {
+                self.state
+                    .profiles
+                    .iter()
+                    .filter(|p| v.has(&p.name))
+                    .map(|p| p.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let conn_extras = crate::screens::connections::ConnExtras {
+            books: &self.books,
+            saved: &saved_pw,
+            vault_unlocked: self.vault.is_some(),
+            probes: &self.probes,
+            log: &self.conn_log,
+            tables: &self.tables,
+        };
         let content = match self.nav.screen {
             Screen::Connections => connection_view(
                 &profiles,
@@ -41,19 +68,23 @@ impl Render for NexDeskApp {
                 self.card_menu,
                 self.grid_view,
                 has_saved_pw,
-                self.pending_delete.is_some(),
                 online_count,
+                &conn_extras,
                 cx,
             )
             .into_any_element(),
 
-            Screen::Sessions => session_view(sessions, cx).into_any_element(),
+            Screen::Sessions => session_view(sessions, &self.probes, cx).into_any_element(),
 
             Screen::Devices => devices_view(
                 &self.state.profiles,
                 &self.conn_log,
                 &filter,
                 self.scan.as_ref(),
+                &self.probes,
+                &saved_pw,
+                sessions.len(),
+                &self.tables,
                 cx,
             )
             .into_any_element(),
@@ -73,6 +104,8 @@ impl Render for NexDeskApp {
                 self.remote_adv,
                 self.chat_log.clone(),
                 self.chat_input.clone(),
+                &self.state.profiles,
+                &self.probes,
                 cx,
             )
             .into_any_element(),
@@ -91,24 +124,18 @@ impl Render for NexDeskApp {
                 &self.log_entries,
                 &filter,
                 self.log_filter,
-                self.confirm_clear,
                 self.console_input.clone(),
+                &self.tables,
                 cx,
             )
             .into_any_element(),
 
-            Screen::Clients => clients_view(
-                &self.clients.items,
-                self.client_filter,
-                self.pending_client_delete.as_deref(),
-                &filter,
-                cx,
-            )
-            .into_any_element(),
+            Screen::Clients => clients_view(&self.clients.items, self.client_filter, &filter, cx)
+                .into_any_element(),
 
             Screen::Vault => vault_view(
                 self.vault_status(),
-                self.vault_entries(),
+                self.vault_cards(),
                 &filter,
                 self.vault_filter,
                 cx,
@@ -166,14 +193,20 @@ impl Render for NexDeskApp {
                     active: self.nav.screen,
                     collapsed: self.sidebar_collapsed,
                     logs_open: self.logs_open,
+                    hover: self.sidebar_hover.clone(),
                     counts: Counts {
                         connections: self.state.profiles.len(),
                         devices: self.state.profiles.len(),
                         clients: self.clients.items.len(),
-                        vault: self.vault.as_ref().map_or(0, |v| v.len()),
+                        vault: self.vault.as_ref().map_or(0, |v| v.len() + v.item_count()),
                         active_sessions,
                     },
                     user: std::env::var("USER").unwrap_or_else(|_| "operator".into()),
+                    net_online: online_count,
+                    net_total: self.state.profiles.len(),
+                    net_avg_ms: self
+                        .probes
+                        .avg_latency(self.state.profiles.iter().map(|p| p.host.as_str())),
                 },
                 cx,
             ))
@@ -211,8 +244,11 @@ impl Render for NexDeskApp {
         if let Some(f) = self.client_form.as_ref() {
             main = main.child(client_dialog(f, cx));
         }
+        if let Some(ed) = self.item_editor.as_ref() {
+            main = main.child(item_dialog(ed, cx));
+        }
         if let Some(ed) = self.editor.as_ref() {
-            main = main.child(editor_dialog(ed, cx));
+            main = main.child(editor_dialog(ed, &self.books, cx));
         } else if self.password_dialog {
             main = main.child(password_dialog(
                 self.selected_profile
@@ -250,6 +286,9 @@ impl Render for NexDeskApp {
         }
         if let Some(d) = self.info_dialog {
             main = main.child(info_dialog(d, cx));
+        }
+        if let Some(d) = self.confirm_dialog.as_ref() {
+            main = main.child(confirm_dialog(d, cx));
         }
         if let Some((addr, fp)) = self.remote_trust.clone() {
             main = main.child(remote_dialog(
@@ -332,7 +371,7 @@ impl Render for NexDeskApp {
                 ],
                 self.vault_error.clone(),
                 self.vault_new_key.clone(),
-                Self::vault_exists(),
+                self.vault_reveal,
                 cx,
             ));
         }

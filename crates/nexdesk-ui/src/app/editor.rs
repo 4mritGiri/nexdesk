@@ -41,26 +41,30 @@ impl NexDeskApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pending_delete = None;
         let original = existing.as_ref().map(|p| p.name.clone());
         let p = existing.unwrap_or_default();
 
-        let name = make_input(cx, "Display name (optional)", &p.name);
+        let name = make_input(cx, "Display name (e.g. Prod DB Node)", &p.name);
         let host = make_input(cx, "host or host:port", &p.host);
         let user = make_input(cx, "User name", &p.user);
-        let domain = make_input(cx, "Domain (optional)", &p.domain);
-        let pre_cmd = make_input(
-            cx,
-            "e.g. nmcli con up \"Work VPN\"  (optional)",
-            &p.pre_command,
-        );
-        let post_cmd = make_input(
-            cx,
-            "e.g. nmcli con down \"Work VPN\"  (optional)",
-            &p.post_command,
-        );
+        let domain = make_input(cx, "CORP / WORKGROUP", &p.domain);
+        let pre_cmd = make_input(cx, "e.g. nmcli con up \"Work VPN\"", &p.pre_command);
+        let post_cmd = make_input(cx, "e.g. nmcli con down \"Work VPN\"", &p.post_command);
         let width = make_input(cx, "1920", &p.width.to_string());
         let height = make_input(cx, "1080", &p.height.to_string());
+        let group = original.as_ref().and_then(|n| {
+            self.books
+                .books
+                .iter()
+                .find(|b| b.members.iter().any(|m| m == n))
+                .map(|b| b.name.clone())
+        });
+        let vault_unlocked = self.vault.is_some();
+        let save_password = match (&original, self.vault.as_ref()) {
+            (Some(n), Some(v)) => v.has(n),
+            (None, Some(_)) => true,
+            _ => false,
+        };
         let first = name.read(cx).focus_handle.clone();
         for input in [
             &name, &host, &user, &domain, &pre_cmd, &post_cmd, &width, &height,
@@ -88,6 +92,10 @@ impl NexDeskApp {
             speed: p.speed,
             open_dropdown: None,
             advanced: false,
+            group_initial: group.clone(),
+            group,
+            save_password,
+            vault_unlocked,
             error: None,
         });
         window.focus(&first, cx);
@@ -96,7 +104,10 @@ impl NexDeskApp {
 
     /// Esc: close the top-most popup. A connection request is refused, never accepted.
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.files_request.is_some() {
+        if self.confirm_dialog.is_some() {
+            // Esc on a destructive alert always cancels.
+            self.confirm_dialog = None;
+        } else if self.files_request.is_some() {
             self.answer_files(false);
         } else if self.agent_request.is_some() {
             self.answer_request(false);
@@ -117,6 +128,12 @@ impl NexDeskApp {
             self.cancel_password_dialog(window, cx);
         } else if self.client_form.is_some() {
             self.client_form = None;
+        } else if self.item_editor.as_ref().is_some_and(|e| e.open_dropdown) {
+            if let Some(ed) = self.item_editor.as_mut() {
+                ed.open_dropdown = false;
+            }
+        } else if self.item_editor.is_some() {
+            self.item_editor = None;
         } else if self
             .editor
             .as_ref()
@@ -169,6 +186,7 @@ impl NexDeskApp {
             match flag {
                 "clipboard" => ed.clipboard = !ed.clipboard,
                 "fullscreen" => ed.fullscreen = !ed.fullscreen,
+                "save-password" if ed.vault_unlocked => ed.save_password = !ed.save_password,
                 "speed-lan" => ed.speed = Speed::Lan,
                 "speed-balanced" => ed.speed = Speed::Balanced,
                 "speed-slow" => ed.speed = Speed::Slow,
@@ -195,6 +213,14 @@ impl NexDeskApp {
             let hs = h.to_string();
             ed.width.update(cx, |i, cx| i.set_value(&ws, cx));
             ed.height.update(cx, |i, cx| i.set_value(&hs, cx));
+            ed.open_dropdown = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_editor_group(&mut self, group: Option<String>, cx: &mut Context<Self>) {
+        if let Some(ed) = self.editor.as_mut() {
+            ed.group = group;
             ed.open_dropdown = None;
         }
         cx.notify();
@@ -301,6 +327,23 @@ impl NexDeskApp {
                         }
                     }
                 }
+                if let Some(ed) = self.editor.as_ref() {
+                    if ed.group != ed.group_initial {
+                        if let Some(old) = ed.group_initial.as_deref() {
+                            self.books.remove(old, &profile.name);
+                        }
+                        if let Some(new) = ed.group.as_deref() {
+                            let _ = self.books.add(new, &profile.name);
+                        }
+                    }
+                    if ed.vault_unlocked && !ed.save_password {
+                        if let Some(v) = self.vault.as_mut() {
+                            if v.has(&profile.name) {
+                                let _ = v.remove(&profile.name);
+                            }
+                        }
+                    }
+                }
                 self.selected_profile = list.iter().position(|p| p.name == profile.name);
                 self.state.selected = self.selected_profile;
                 self.state.profiles = list;
@@ -342,42 +385,49 @@ impl NexDeskApp {
         cx.notify();
     }
 
+    /// Bulk delete from the Connections table: removes every named connection, its
+    /// address-book membership and its saved password. The caller handles confirmation.
+    pub fn delete_profiles(&mut self, names: &[String], cx: &mut Context<Self>) {
+        let Some(store) = self.state.store.as_ref() else {
+            self.state.status = "Delete failed: No config directory available".into();
+            cx.notify();
+            return;
+        };
+        let mut deleted = 0usize;
+        let mut failed: Option<String> = None;
+        for name in names {
+            match store.delete(name) {
+                Ok(_) => {
+                    deleted += 1;
+                    self.books.rename_connection(name, None);
+                    if let Some(v) = self.vault.as_mut() {
+                        let _ = v.remove(name);
+                    }
+                }
+                Err(e) => failed = Some(format!("\"{name}\": {e}")),
+            }
+        }
+        self.state.profiles = store.list();
+        self.selected_profile = None;
+        self.state.selected = None;
+        self.state.status = match failed {
+            Some(e) => format!("Deleted {deleted} connection(s); failed on {e}"),
+            None => format!("Deleted {deleted} connection(s)"),
+        };
+        cx.notify();
+    }
+
+    /// Delete the selected connection after the user confirms in an alert.
     pub fn delete_selected(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.selected_profile else {
+        let Some(profile) = self
+            .selected_profile
+            .and_then(|i| self.state.profiles.get(i))
+        else {
             self.state.status = "Select a connection to delete.".into();
             cx.notify();
             return;
         };
-        let Some(profile) = self.state.profiles.get(index).cloned() else {
-            return;
-        };
-        if self.pending_delete != Some(index) {
-            self.pending_delete = Some(index);
-            self.state.status = format!("Click Delete again to remove \"{}\".", profile.name);
-            cx.notify();
-            return;
-        }
-        self.pending_delete = None;
-        let result = match self.state.store.as_ref() {
-            Some(store) => store
-                .delete(&profile.name)
-                .map(|_| store.list())
-                .map_err(|e| e.to_string()),
-            None => Err("No config directory available".to_string()),
-        };
-        match result {
-            Ok(list) => {
-                self.books.rename_connection(&profile.name, None);
-                if let Some(v) = self.vault.as_mut() {
-                    let _ = v.remove(&profile.name);
-                }
-                self.state.profiles = list;
-                self.selected_profile = None;
-                self.state.selected = None;
-                self.state.status = format!("Deleted \"{}\"", profile.name);
-            }
-            Err(e) => self.state.status = format!("Delete failed: {e}"),
-        }
-        cx.notify();
+        let name = profile.name.clone();
+        self.ask_delete_profiles(vec![name], cx);
     }
 }

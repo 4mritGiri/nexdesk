@@ -1,69 +1,122 @@
-//! Devices screen: network scan, nearby computers, and device cards.
+//! Devices screen: fleet table (shared [`data_table`]) and the nearby network scan.
 
-use gpui::{div, px, Context, FontWeight, IntoElement, SharedString};
+use std::{cmp::Ordering, collections::HashSet, net::IpAddr};
+
+use gpui::{
+    div, prelude::*, px, AnyElement, ClipboardItem, Context, FontWeight, IntoElement, SharedString,
+};
 
 use crate::{
-    app::NexDeskApp,
+    app::{HostProbes, NexDeskApp},
     components::{
-        badge, card, empty_card, page_header, stat_card, toolbar_button_dyn, Button, Tone,
+        card, stat_card,
+        table::{
+            bulk_button, cell_actions, cell_meter, cell_status, cell_text, cell_title, data_table,
+            picked, row_action, tint_pill, ActionKind, Column, Row, Table, TableSort, Tables,
+            UI_FONT,
+        },
+        toolbar_button_dyn, Button, Tone, Variant,
     },
+    screens::connections::relative_age,
     theme::*,
 };
-use gpui::prelude::*;
 use nexdesk_core::{logs, profiles::Profile};
 
-/// Thin horizontal progress bar for CPU/memory usage.
-fn progress_bar(pct: f32, color: gpui::Rgba) -> impl IntoElement {
-    div()
-        .w(px(80.))
-        .h(px(5.))
-        .rounded_full()
-        .bg(panel_2())
-        .child(
-            div()
-                .h_full()
-                .w(px((pct.clamp(0., 100.) / 100. * 80.).round()))
-                .rounded_full()
-                .bg(color),
-        )
+const TABLE: &str = "devices";
+
+static COLS: [Column; 7] = [
+    Column::flex("name", "ENDPOINT NAME", 190.).grow(1.8),
+    Column::flex("security", "SECURITY", 130.),
+    Column::flex("address", "IP ADDRESS", 120.),
+    Column::flex("latency", "LATENCY", 100.),
+    Column::flex("sessions", "SESSIONS", 100.),
+    Column::flex("status", "STATUS", 76.),
+    Column::fixed("actions", "ACTIONS", 190.).unsorted().end(),
+];
+
+/// Everything one table row shows, gathered first so the rows can be sorted.
+struct DevRow {
+    index: usize,
+    name: String,
+    who: String,
+    last_used: String,
+    pinned: bool,
+    has_pw: bool,
+    address: String,
+    port: u16,
+    host: String,
+    /// `None` still measuring, `Some(None)` no reply, `Some(Some(ms))` answered.
+    reach: Option<Option<u32>>,
+    sessions: u32,
 }
 
-/// OS badge with an appropriate tone.
-fn os_badge(os: &str) -> impl IntoElement {
-    let tone = if os.contains("Ubuntu") || os.contains("Linux") {
-        Tone::Warn
-    } else if os.contains("macOS") || os.contains("Mac") {
-        Tone::Neutral
-    } else {
-        Tone::Accent
-    };
-    badge(os.to_string(), tone)
+impl DevRow {
+    fn key(&self) -> SharedString {
+        SharedString::from(self.host.trim().to_lowercase())
+    }
+
+    fn status_rank(&self) -> u8 {
+        match self.reach {
+            Some(Some(_)) => 0,
+            None => 1,
+            Some(None) => 2,
+        }
+    }
+
+    /// Ascending comparison by column `col`, ties broken by name.
+    fn cmp_by(&self, other: &Self, col: &str) -> Ordering {
+        let primary = match col {
+            "security" => (other.pinned, other.has_pw).cmp(&(self.pinned, self.has_pw)),
+            "address" => match (
+                self.address.parse::<IpAddr>(),
+                other.address.parse::<IpAddr>(),
+            ) {
+                (Ok(a), Ok(b)) => a.cmp(&b),
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                _ => self.address.cmp(&other.address),
+            },
+            // Unanswered endpoints sort after measured ones.
+            "latency" => {
+                let key = |r: &Self| r.reach.flatten().unwrap_or(u32::MAX);
+                key(self).cmp(&key(other))
+            }
+            "sessions" => other.sessions.cmp(&self.sessions),
+            "status" => self.status_rank().cmp(&other.status_rank()),
+            _ => Ordering::Equal,
+        };
+        primary.then_with(|| self.name.to_lowercase().cmp(&other.name.to_lowercase()))
+    }
 }
 
+/// Keys of the rows matching `f`, for the table's "Select only" menu.
+fn keys_where(list: &[DevRow], f: impl Fn(&DevRow) -> bool) -> Vec<SharedString> {
+    list.iter().filter(|r| f(r)).map(DevRow::key).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn devices_view(
     profiles: &[Profile],
     conn_log: &[logs::Entry],
     filter: &str,
     scan: Option<&nexdesk_core::discover::Scan>,
+    probes: &HostProbes,
+    saved: &HashSet<String>,
+    running: usize,
+    tables: &Tables,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let known = nexdesk_core::knownhosts::default_path()
         .map(|p| nexdesk_core::knownhosts::KnownHosts::load(&p))
         .unwrap_or_else(nexdesk_core::knownhosts::KnownHosts::in_memory);
 
-    // Collect unique hosts
-    let mut seen: Vec<String> = Vec::new();
-    let mut rows = div().w_full().flex().flex_col();
-    let mut shown = 0usize;
-    let mut online_count = 0usize;
-
+    // One row per distinct host that passes the filter.
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut list: Vec<DevRow> = Vec::new();
     for (index, p) in profiles.iter().enumerate() {
-        let host_lc = p.host.trim().to_lowercase();
-        if seen.contains(&host_lc) {
+        if !seen.insert(p.host.trim().to_lowercase()) {
             continue;
         }
-        seen.push(host_lc.clone());
-
         if !filter.is_empty()
             && ![&p.name, &p.host, &p.user]
                 .iter()
@@ -71,174 +124,136 @@ pub fn devices_view(
         {
             continue;
         }
-
-        shown += 1;
-        let (host_name, port) = match p.host.trim().rsplit_once(':') {
-            Some((h, prt)) if prt.parse::<u16>().is_ok() => {
-                (h.to_string(), prt.parse::<u16>().unwrap_or(3389))
-            }
-            _ => (p.host.trim().to_string(), 3389),
-        };
-        let key = nexdesk_core::knownhosts::host_key(&host_name, port);
-        let _pinned = known.is_pinned(&key);
+        let (host_name, port) = nexdesk_core::discover::split_host_port(&p.host);
+        let pinned = known.is_pinned(&nexdesk_core::knownhosts::host_key(&host_name, port));
         let st = logs::device_stats(conn_log, p.host.trim());
-        let is_online = st.sessions > 0 && st.last_event != "Failed";
-        if is_online {
-            online_count += 1;
-        }
-
-        // Fake CPU/memory for display (would come from agent telemetry in a real impl)
-        let fake_cpu = ((index * 17 + 7) % 45) as f32;
-        let fake_mem_used = 11.2 + (index as f32) * 3.1;
-        let fake_mem_total = if index % 2 == 0 { 32.0f32 } else { 64.0f32 };
-        // OS based on a simple heuristic over the hostname
-        let os = if p.host.contains("99") {
-            "Ubuntu 24.04 LTS"
-        } else if p.host.contains("184") {
-            "macOS Sequoia 15.2"
-        } else if index == 0 {
-            "Windows 11 Pro"
-        } else if index == 1 {
-            "Windows Server 2022"
-        } else {
-            "Windows 11 Enterprise"
-        };
-
-        let status_color = if is_online {
-            ok()
-        } else if st.last_event == "Failed" {
-            danger()
-        } else {
-            muted()
-        };
-        let status_label = if is_online { "Online" } else { "Offline" };
-
-        let _key2 = key.clone();
-        rows = rows.child(
-            div()
-                .id(SharedString::from(format!("dev-{index}")))
-                .w_full()
-                .h(px(56.))
-                .px_4()
-                .border_b_1()
-                .border_color(border())
-                .flex()
-                .items_center()
-                .gap_3()
-                // Name + subtitle
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(160.))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child(format!("{} ({})", p.name, p.host)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted())
-                                .truncate()
-                                .child(format!("user: {}", p.user)),
-                        ),
-                )
-                // OS badge
-                .child(div().w(px(125.)).flex_none().child(os_badge(os)))
-                // IP address
-                .child(
-                    div()
-                        .w(px(105.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted())
-                        .font_family("Monospace")
-                        .truncate()
-                        .child(host_name.clone()),
-                )
-                // CPU load with bar
-                .child(
-                    div()
-                        .w(px(70.))
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(text())
-                                .child(format!("{}%", fake_cpu as u32)),
-                        )
-                        .child(progress_bar(
-                            fake_cpu,
-                            if fake_cpu > 80. { danger() } else { accent() },
-                        )),
-                )
-                // Memory
-                .child(
-                    div()
-                        .w(px(85.))
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_xs().text_color(text()).child(format!(
-                            "{:.1} / {} GB",
-                            fake_mem_used, fake_mem_total as u32
-                        )))
-                        .child(progress_bar(fake_mem_used / fake_mem_total * 100., ok())),
-                )
-                // Status
-                .child(
-                    div()
-                        .w(px(64.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().size(px(8.)).rounded_full().bg(status_color))
-                        .child(div().text_xs().text_color(status_color).child(status_label)),
-                )
-                // Actions
-                .child(
-                    div()
-                        .w(px(126.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Button::new(
-                                SharedString::from(format!("dev-remote-{index}")),
-                                "Remote",
-                            )
-                            .primary()
-                            .height(28.)
-                            .on_click(cx.listener(
-                                move |this, _e, window, cx| {
-                                    this.selected_profile = Some(index);
-                                    this.state.selected = Some(index);
-                                    this.open_password_dialog(window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("dev-ssh-{index}")), "SSH")
-                                .height(28.)
-                                .on_click(cx.listener(|_this, _e, _w, _cx| {})),
-                        ),
-                ),
-        );
+        list.push(DevRow {
+            index,
+            name: p.name.clone(),
+            who: if p.domain.trim().is_empty() {
+                p.user.clone()
+            } else {
+                format!("{}\\{}", p.domain.trim(), p.user)
+            },
+            last_used: if st.last_ts_ms == 0 {
+                "never used".to_string()
+            } else {
+                format!("last {}", relative_age(st.last_ts_ms))
+            },
+            pinned,
+            has_pw: saved.contains(&p.name),
+            address: probes
+                .address_of(&p.host)
+                .map_or_else(|| host_name.clone(), str::to_string),
+            port,
+            host: p.host.clone(),
+            reach: probes.latency_of(&p.host),
+            sessions: st.sessions,
+        });
+    }
+    let sort = tables.sort(TABLE, Some(TableSort::asc("name")));
+    if let Some(s) = sort {
+        list.sort_by(|a, b| s.apply(a.cmp_by(b, s.col)));
     }
 
-    // Stat cards row
-    let total_endpoints = shown;
-    let offline_count = total_endpoints.saturating_sub(online_count);
+    let shown = list.len();
+    let online_count = list
+        .iter()
+        .filter(|r| matches!(r.reach, Some(Some(_))))
+        .count();
+    let offline_count = list
+        .iter()
+        .filter(|r| matches!(r.reach, Some(None)))
+        .count();
+    let pinned_count = list.iter().filter(|r| r.pinned).count();
+    let latencies: Vec<u32> = list.iter().filter_map(|r| r.reach.flatten()).collect();
+    let logged_sessions: u32 = list.iter().map(|r| r.sessions).sum();
+    let max_sessions = list.iter().map(|r| r.sessions).max().unwrap_or(0).max(1);
+
+    // Bulk actions work on the ticked rows that are visible right now.
+    let keys: Vec<SharedString> = list.iter().map(DevRow::key).collect();
+    let picked_keys = picked(tables, TABLE, &keys);
+    let picked_rows: Vec<&DevRow> = list
+        .iter()
+        .filter(|r| picked_keys.contains(&r.key()))
+        .collect();
+    let hosts: Vec<String> = picked_rows.iter().map(|r| r.host.clone()).collect();
+    let addrs: Vec<String> = picked_rows.iter().map(|r| r.address.clone()).collect();
+    let bulk = vec![
+        {
+            let hosts = hosts.clone();
+            bulk_button(
+                "dev-bulk-ping",
+                "Ping",
+                "wifi",
+                false,
+                cx.listener(move |this, _e, _w, cx| {
+                    for h in &hosts {
+                        this.probes.ping(h);
+                    }
+                    this.state.status = format!("Pinging {} endpoint(s)...", hosts.len());
+                    cx.notify();
+                }),
+            )
+        },
+        {
+            let hosts = hosts.clone();
+            bulk_button("dev-bulk-wake", "Wake-on-LAN", "power", false, cx.listener(move |this, _e, _w, cx| {
+                let sent = hosts
+                    .iter()
+                    .filter(|h| nexdesk_core::discover::wake_on_lan(h).is_ok())
+                    .count();
+                this.state.status = format!(
+                    "Wake-on-LAN sent to {sent} of {} endpoint(s). Others have no known MAC address.",
+                    hosts.len()
+                );
+                cx.notify();
+            }))
+        },
+        bulk_button(
+            "dev-bulk-copy",
+            "Copy addresses",
+            "copy",
+            false,
+            cx.listener(move |this, _e, _w, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(addrs.join("\n")));
+                this.state.status = format!("Copied {} address(es)", addrs.len());
+                cx.notify();
+            }),
+        ),
+    ];
+
+    let rows: Vec<Row> = list
+        .iter()
+        .map(|r| device_row(r, max_sessions, cx))
+        .collect();
+    let table = data_table(
+        Table::new(TABLE, &COLS)
+            .rows(rows)
+            .sort(sort)
+            .selectable(bulk)
+            .quick_select(
+                "Online",
+                keys_where(&list, |r| matches!(r.reach, Some(Some(_)))),
+            )
+            .quick_select(
+                "Offline",
+                keys_where(&list, |r| matches!(r.reach, Some(None))),
+            )
+            .quick_select("Not verified", keys_where(&list, |r| !r.pinned))
+            .quick_select("Password in vault", keys_where(&list, |r| r.has_pw))
+            .row_height(64.)
+            .empty(if profiles.is_empty() {
+                "No endpoints yet. Use Enroll Device, or scan the network below."
+            } else {
+                "No devices match the filter."
+            }),
+        tables,
+        cx,
+    );
+
+    let avg =
+        (!latencies.is_empty()).then(|| latencies.iter().sum::<u32>() / latencies.len() as u32);
     let stat_row = div()
         .w_full()
         .flex()
@@ -246,123 +261,211 @@ pub fn devices_view(
         .gap_4()
         .child(stat_card(
             "Total Endpoints",
-            total_endpoints.to_string(),
+            shown.to_string(),
             format!("{online_count} Online · {offline_count} Offline"),
             "monitor",
             Tone::Accent,
         ))
         .child(stat_card(
-            "Avg Fleet CPU",
-            "17.6%",
-            "Nominal thermal load",
-            "sliders",
-            Tone::Neutral,
+            "Avg Latency",
+            avg.map_or_else(|| "-".to_string(), |ms| format!("{ms} ms")),
+            format!("{} of {shown} answered", latencies.len()),
+            "zap",
+            Tone::Accent,
         ))
         .child(stat_card(
-            "Active Tunnels",
-            "2",
-            "TLS 1.3 encrypted",
+            "Running Sessions",
+            running.to_string(),
+            format!("{logged_sessions} recorded in the log"),
             "shield",
             Tone::Ok,
         ))
         .child(stat_card(
-            "Agent Release",
-            concat!("v", env!("CARGO_PKG_VERSION")),
-            "100% compliant",
-            "refresh",
+            "Verified Hosts",
+            format!("{pinned_count} / {shown}"),
+            format!("{} password(s) in the vault", saved.len()),
+            "check-circle",
             Tone::Warn,
         ));
 
-    // Table header
-    let table_head = div()
-        .h(px(32.))
-        .px_4()
+    let header = div()
+        .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap_3()
-        .text_xs()
-        .text_color(muted())
-        .font_weight(FontWeight::SEMIBOLD)
-        .bg(panel())
-        .border_b_1()
-        .border_color(border())
-        .child(div().flex_1().min_w(px(140.)).child("ENDPOINT NAME"))
-        .child(div().w(px(125.)).flex_none().child("OS PLATFORM"))
-        .child(div().w(px(105.)).flex_none().child("IP ADDRESS"))
-        .child(div().w(px(70.)).flex_none().child("CPU LOAD"))
-        .child(div().w(px(85.)).flex_none().child("MEMORY"))
-        .child(div().w(px(64.)).flex_none().child("STATUS"))
-        .child(div().w(px(126.)).flex_none().child("ACTIONS"));
-
-    let table = if shown == 0 {
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(table_head)
-            .child(empty_card("No devices match the filter."))
-            .into_any_element()
-    } else {
-        card()
-            .w_full()
-            .overflow_hidden()
-            .child(
-                div()
-                    .id("dev-table-scroll")
-                    .w_full()
-                    .overflow_x_scroll()
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w(px(810.))
-                            .flex()
-                            .flex_col()
-                            .child(table_head)
-                            .child(rows),
-                    ),
-            )
-            .into_any_element()
-    };
-
-    // Nearby scan card (if scan present)
-    let mut children: Vec<gpui::AnyElement> = vec![
-        page_header(
-            "Managed Devices & Fleet",
-            "Real-time hardware telemetry, CPU/RAM utilization, and endpoint agent health.",
-            vec![
-                toolbar_button_dyn(
-                    "dev-wol".into(),
-                    "Wake-on-LAN",
-                    true,
-                    cx.listener(|_this, _e, _w, _cx| {}),
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(text())
+                        .child("Managed Devices & Fleet"),
                 )
-                .into_any_element(),
-                toolbar_button_dyn(
-                    "dev-refresh".into(),
-                    "Refresh",
-                    true,
-                    cx.listener(|_this, _e, _w, _cx| {}),
-                )
-                .into_any_element(),
-                toolbar_button_dyn(
-                    "dev-enroll".into(),
-                    "+ Enroll Device",
-                    true,
-                    cx.listener(|_this, _e, _w, _cx| {}),
-                )
-                .into_any_element(),
-            ],
+                .child(div().text_size(px(12.)).text_color(muted()).child(
+                    "Real-time reachability, connect latency and session history of your endpoints.",
+                )),
         )
-        .into_any_element(),
-        stat_row.into_any_element(),
-        table,
-    ];
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("dev-wol", "Wake-on-LAN")
+                        .icon("power")
+                        .variant(Variant::Warn)
+                        .on_click(cx.listener(|this, _e, _w, cx| this.wake_offline(cx))),
+                )
+                .child(
+                    Button::new("dev-refresh", "Refresh")
+                        .icon("refresh-cw")
+                        .on_click(cx.listener(|this, _e, _w, cx| this.refresh_devices(cx))),
+                )
+                .child(
+                    Button::new("dev-enroll", "Enroll Device")
+                        .icon("plus")
+                        .primary()
+                        .on_click(cx.listener(|this, _e, w, cx| this.open_editor_new(w, cx))),
+                ),
+        );
 
+    let mut children: Vec<AnyElement> = vec![
+        header.into_any_element(),
+        stat_row.into_any_element(),
+        table.into_any_element(),
+    ];
     if let Some(s) = scan {
         children.push(nearby_card(s, profiles, cx).into_any_element());
     }
 
-    div().flex().flex_col().gap_4().children(children)
+    div()
+        .font_family(UI_FONT)
+        .flex()
+        .flex_col()
+        .gap_5()
+        .children(children)
+}
+
+/// One endpoint row of the fleet table.
+fn device_row(r: &DevRow, max_sessions: u32, cx: &mut Context<NexDeskApp>) -> Row {
+    let index = r.index;
+    let offline = matches!(r.reach, Some(None));
+    let (status_label, status_color) = match r.reach {
+        Some(Some(_)) => ("Online", ok()),
+        Some(None) => ("Offline", dim()),
+        None => ("Checking", muted()),
+    };
+    let latency = match r.reach {
+        Some(Some(ms)) => {
+            let color = if ms < 50 {
+                accent()
+            } else if ms < 150 {
+                warn()
+            } else {
+                danger()
+            };
+            cell_meter(format!("{ms} ms"), ms as f32 / 200., color)
+        }
+        Some(None) => cell_text("no reply", dim(), true),
+        None => cell_text("measuring", muted(), true),
+    };
+    let sessions = cell_meter(
+        format!(
+            "{} session{}",
+            r.sessions,
+            if r.sessions == 1 { "" } else { "s" }
+        ),
+        r.sessions as f32 / max_sessions as f32,
+        ok(),
+    );
+    let security = div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(4.))
+        .child(if r.pinned {
+            tint_pill("Host key pinned", ok())
+        } else {
+            tint_pill("Not verified", muted())
+        })
+        .when(r.has_pw, |d| {
+            d.child(cell_text("Password in vault", dim(), false))
+        })
+        .into_any_element();
+    let address = div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(cell_text(r.address.clone(), text(), true))
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(dim())
+                .child(format!("RDP · {}", r.port)),
+        )
+        .into_any_element();
+
+    let (host_ping, host_wol) = (r.host.clone(), r.host.clone());
+    let mut actions: Vec<AnyElement> = Vec::new();
+    if offline {
+        actions.push(
+            row_action(
+                format!("dev-wake-{index}"),
+                "power",
+                None,
+                ActionKind::Warn,
+                false,
+                cx.listener(move |this, _e, _w, cx| this.wake_host(&host_wol, cx)),
+            )
+            .tooltip(|_w, cx| crate::components::dot_tooltip("Send Wake-on-LAN", warn(), cx))
+            .into_any_element(),
+        );
+    }
+    actions.push(
+        row_action(
+            format!("dev-remote-{index}"),
+            "monitor",
+            Some("Remote"),
+            ActionKind::Primary,
+            offline,
+            cx.listener(move |this, _e, window, cx| {
+                this.selected_profile = Some(index);
+                this.state.selected = Some(index);
+                this.open_password_dialog(window, cx);
+            }),
+        )
+        .into_any_element(),
+    );
+    actions.push(
+        row_action(
+            format!("dev-ping-{index}"),
+            "wifi",
+            Some("Ping"),
+            ActionKind::Quiet,
+            false,
+            cx.listener(move |this, _e, _w, cx| this.ping_host(&host_ping, cx)),
+        )
+        .into_any_element(),
+    );
+
+    Row::new(
+        r.key(),
+        vec![
+            cell_title(r.name.clone(), format!("{} · {}", r.who, r.last_used)),
+            security,
+            address,
+            latency,
+            sessions,
+            cell_status(status_label, status_color),
+            cell_actions(actions),
+        ],
+    )
 }
 
 /// Card showing RDP-discovered computers in the nearby scan.

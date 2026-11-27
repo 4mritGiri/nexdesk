@@ -77,6 +77,8 @@ pub struct NavItem {
     pub screen: Screen,
     pub icon: &'static str,
     pub label: &'static str,
+    /// One line shown in the collapsed sidebar's tooltip.
+    pub hint: &'static str,
     pub badge: Option<Badge>,
 }
 
@@ -84,12 +86,14 @@ const fn item(
     screen: Screen,
     icon: &'static str,
     label: &'static str,
+    hint: &'static str,
     badge: Option<Badge>,
 ) -> NavItem {
     NavItem {
         screen,
         icon,
         label,
+        hint,
         badge,
     }
 }
@@ -100,22 +104,49 @@ pub const PRIMARY: [NavItem; 7] = [
         Screen::Connections,
         "connections",
         "Connections",
+        "Saved remote desktops: connect, edit, ping or wake them.",
         Some(Badge::Connections),
     ),
-    item(Screen::Devices, "devices", "Devices", Some(Badge::Devices)),
-    item(Screen::Remote, "zap", "Remote Control", None),
-    item(Screen::AddressBooks, "book", "Address Books", None),
+    item(
+        Screen::Devices,
+        "devices",
+        "Devices",
+        "Reachability, latency and session history of your endpoints.",
+        Some(Badge::Devices),
+    ),
+    item(
+        Screen::Remote,
+        "zap",
+        "Remote Control",
+        "Start a session by address, or share this computer.",
+        None,
+    ),
+    item(
+        Screen::AddressBooks,
+        "book",
+        "Address Books",
+        "Group saved connections into directories.",
+        None,
+    ),
     item(
         Screen::Clients,
         "briefcase",
         "Custom Clients",
+        "Client profiles with their own endpoints.",
         Some(Badge::Clients),
     ),
-    item(Screen::Vault, "key", "Vault", Some(Badge::Vault)),
+    item(
+        Screen::Vault,
+        "key",
+        "Vault",
+        "Encrypted passwords, tokens and 2FA codes.",
+        Some(Badge::Vault),
+    ),
     item(
         Screen::Sessions,
         "sessions",
         "Sessions",
+        "Remote sessions that are running now.",
         Some(Badge::ActiveSessions),
     ),
 ];
@@ -126,14 +157,39 @@ pub const LOGS: [NavItem; 4] = [
         Screen::Logs(Kind::Connection),
         "log-connection",
         "Connection",
+        "Who connected where, and when.",
         None,
     ),
-    item(Screen::Logs(Kind::File), "log-file", "File", None),
-    item(Screen::Logs(Kind::Alarm), "log-alarm", "Alarm", None),
-    item(Screen::Logs(Kind::Console), "log-console", "Console", None),
+    item(
+        Screen::Logs(Kind::File),
+        "log-file",
+        "File",
+        "Files copied between computers.",
+        None,
+    ),
+    item(
+        Screen::Logs(Kind::Alarm),
+        "log-alarm",
+        "Alarm",
+        "Warnings and failed attempts.",
+        None,
+    ),
+    item(
+        Screen::Logs(Kind::Console),
+        "log-console",
+        "Console",
+        "Commands you ran and their results.",
+        None,
+    ),
 ];
 
-pub const SETTINGS: NavItem = item(Screen::Settings, "settings", "Settings", None);
+pub const SETTINGS: NavItem = item(
+    Screen::Settings,
+    "settings",
+    "Settings",
+    "Appearance, defaults, security and vault.",
+    None,
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Navigation {
