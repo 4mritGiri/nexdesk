@@ -490,9 +490,13 @@ pub(super) fn editor_dialog(
                                 "clipboard",
                                 accent(),
                                 "Redirect clipboard",
-                                "Share copy and paste between this computer and the remote desktop.",
-                                ed.clipboard,
-                                true,
+                                if ed.zero_trust {
+                                    "Off: this connection is zero-trust (no clipboard or files)."
+                                } else {
+                                    "Share copy and paste between this computer and the remote desktop."
+                                },
+                                ed.clipboard && !ed.zero_trust,
+                                !ed.zero_trust,
                                 Box::new(cx.listener(|this, _e, _w, cx| {
                                     this.toggle_editor_flag("clipboard", cx);
                                 })),
@@ -588,6 +592,51 @@ pub(super) fn editor_dialog(
                                 "Program run after the session ends, for example to stop a VPN.",
                                 "plug-off",
                                 ed.post_cmd.clone(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_5()
+                            .child(form_icon_checkbox(
+                                "ed-dynamic-resize",
+                                "maximize",
+                                accent(),
+                                "Resize with the window",
+                                "Change the remote resolution when the session window is resized.",
+                                ed.dynamic_resize,
+                                true,
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_flag("dynamic-resize", cx);
+                                })),
+                            ))
+                            .child(form_icon_checkbox(
+                                "ed-require-nla",
+                                "shield",
+                                ok(),
+                                "Require NLA",
+                                "Refuse servers without Network Level Authentication, so you never \
+                                 reach a login screen before proving who you are.",
+                                ed.require_nla || ed.zero_trust,
+                                !ed.zero_trust,
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_flag("require-nla", cx);
+                                })),
+                            ))
+                            .child(form_icon_checkbox(
+                                "ed-zero-trust",
+                                "lock",
+                                warn(),
+                                "Zero trust",
+                                "Nothing crosses the connection: no clipboard text, images or \
+                                 files in either direction. Also requires NLA.",
+                                ed.zero_trust,
+                                true,
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_flag("zero-trust", cx);
+                                })),
                             )),
                     ),
             )

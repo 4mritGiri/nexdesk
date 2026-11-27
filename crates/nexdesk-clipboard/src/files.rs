@@ -13,6 +13,7 @@ use ironrdp_cliprdr::pdu::{
     FileDescriptor,
 };
 
+use crate::progress::Transfers;
 use crate::Sink;
 
 /// Limits that keep a hostile/huge selection from exhausting memory or the channel.
@@ -131,19 +132,60 @@ pub struct FileJob {
 }
 
 /// Spawns the thread that reads local files for the server. Dropping the sender stops it.
-pub fn spawn_file_server(sink: Sink) -> Sender<FileJob> {
+pub fn spawn_file_server(sink: Sink, transfers: Transfers) -> Sender<FileJob> {
     let (tx, rx) = channel::<FileJob>();
     std::thread::Builder::new()
         .name("nexdesk-clip-files".into())
         .spawn(move || {
             let mut open: Option<(PathBuf, File)> = None;
+            // Upload progress: one transfer per (offered table, file index) the server reads.
+            let mut ids: std::collections::HashMap<(usize, i32), u64> = Default::default();
             while let Ok(job) = rx.recv() {
                 let resp = serve(&job, &mut open);
+                track_upload(&job, &resp, &transfers, &mut ids);
                 sink(ClipboardMessage::SendFileContentsResponse(resp));
             }
         })
         .ok();
     tx
+}
+
+/// Record how far the server has read a local file (RANGE requests only).
+fn track_upload(
+    job: &FileJob,
+    resp: &FileContentsResponse<'static>,
+    transfers: &Transfers,
+    ids: &mut std::collections::HashMap<(usize, i32), u64>,
+) {
+    let r = &job.request;
+    if !r.flags.contains(FileContentsFlags::RANGE) {
+        return;
+    }
+    let Some(entry) = usize::try_from(r.index)
+        .ok()
+        .and_then(|i| job.table.files.get(i))
+    else {
+        return;
+    };
+    let key = (Arc::as_ptr(&job.table) as usize, r.index);
+    let id = *ids.entry(key).or_insert_with(|| {
+        let name = entry
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| entry.path.to_string_lossy().into_owned());
+        transfers.start(&name, true, entry.size)
+    });
+    if resp.is_error() {
+        transfers.finish(id, Err("read failed".into()));
+        ids.remove(&key);
+        return;
+    }
+    let done = r.position + resp.data().len() as u64;
+    transfers.progress(id, done);
+    if done >= entry.size {
+        ids.remove(&key);
+    }
 }
 
 fn serve(job: &FileJob, open: &mut Option<(PathBuf, File)>) -> FileContentsResponse<'static> {

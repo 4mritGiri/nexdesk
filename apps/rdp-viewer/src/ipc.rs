@@ -27,6 +27,10 @@ pub struct Spec {
     pub tls: Policy,
     pub speed: Speed,
     pub forget_host: bool,
+    /// Refuse servers without NLA (CredSSP).
+    pub require_nla: bool,
+    /// No clipboard / file transfer at all; enforced in `session::start`.
+    pub zero_trust: bool,
     /// Name shown on the tab and in the activity log.
     pub profile: String,
 }
@@ -76,6 +80,8 @@ impl Spec {
         put("tls", self.tls.as_str());
         put("speed", self.speed.cli());
         put("forget_host", b(self.forget_host));
+        put("require_nla", b(self.require_nla));
+        put("zero_trust", b(self.zero_trust));
         put("profile", &self.profile);
         s.push_str(".\n");
         s
@@ -119,6 +125,8 @@ impl Spec {
                     tls: Policy::parse(&get("tls")).unwrap_or(Policy::Ask),
                     speed: Speed::parse(&get("speed")).unwrap_or_default(),
                     forget_host: flag("forget_host"),
+                    require_nla: flag("require_nla"),
+                    zero_trust: flag("zero_trust"),
                     profile: get("profile"),
                 });
             }
@@ -346,6 +354,8 @@ mod tests {
             tls: Policy::Strict,
             speed: Speed::Slow,
             forget_host: false,
+            require_nla: true,
+            zero_trust: true,
             profile: "My PC".into(),
         };
         let text = s.encode();
@@ -356,6 +366,7 @@ mod tests {
         assert_eq!(back.speed, Speed::Slow);
         assert!(back.domain.is_none());
         assert!(back.dynamic_resize && !back.fullscreen);
+        assert!(back.require_nla && back.zero_trust);
     }
 
     #[test]

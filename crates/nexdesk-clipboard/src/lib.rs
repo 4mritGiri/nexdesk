@@ -7,6 +7,7 @@
 mod convert;
 mod engine;
 mod files;
+pub mod progress;
 pub mod transport;
 #[cfg(unix)]
 mod x11;
@@ -25,6 +26,7 @@ use ironrdp_cliprdr::pdu::{
 
 use crate::engine::{EngineHandle, EngineMsg};
 use crate::transport::{Transport, TransportEvent};
+pub use progress::{Transfer, TransferState, Transfers};
 
 /// Where clipboard messages for the RDP session go (typically `RdpInputEvent::Clipboard`).
 pub type Sink = Arc<dyn Fn(ClipboardMessage) + Send + Sync>;
@@ -36,6 +38,8 @@ pub struct Config {
     /// Remote file selections up to this many bytes are downloaded as soon as they are copied,
     /// so the paste in the file manager is instant. Larger ones start on first paste.
     pub prefetch_limit: u64,
+    /// Live transfer list shown by the session window.
+    pub transfers: Transfers,
 }
 
 impl Default for Config {
@@ -48,6 +52,7 @@ impl Default for Config {
         Self {
             staging_root: cache.join("nexdesk").join("clipboard"),
             prefetch_limit: 64 * 1024 * 1024,
+            transfers: Transfers::default(),
         }
     }
 }
@@ -63,6 +68,7 @@ pub struct LinuxClipboard {
 #[derive(Clone)]
 pub struct ClipboardHandle {
     current: Arc<Mutex<Option<Sender<EngineMsg>>>>,
+    transfers: Transfers,
 }
 
 impl ClipboardHandle {
@@ -73,6 +79,20 @@ impl ClipboardHandle {
             Some(tx) => tx.send(EngineMsg::OfferFiles(paths)).is_ok(),
             None => false,
         }
+    }
+
+    /// Save the files currently copied on the remote computer into `dir` (downloading them
+    /// first if needed). Progress and the outcome show up in [`ClipboardHandle::transfers`].
+    pub fn save_remote_files(&self, dir: PathBuf) -> bool {
+        match self.current.lock().ok().and_then(|g| g.clone()) {
+            Some(tx) => tx.send(EngineMsg::SaveTo(dir)).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Live transfer list (uploads and downloads of this session).
+    pub fn transfers(&self) -> &Transfers {
+        &self.transfers
     }
 }
 
@@ -88,6 +108,7 @@ impl LinuxClipboard {
     pub fn handle(&self) -> ClipboardHandle {
         ClipboardHandle {
             current: self.current.clone(),
+            transfers: self.cfg.transfers.clone(),
         }
     }
 

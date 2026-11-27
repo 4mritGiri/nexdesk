@@ -199,6 +199,41 @@ pub fn vault_rows(vs: VaultStatus, cx: &mut Context<NexDeskApp>) -> Vec<gpui::An
             )
             .into_any_element(),
         );
+        // Idle auto-lock: minutes without input in the manager window.
+        const LOCK_AFTER: [(u32, &str); 5] = [
+            (0, "Never"),
+            (5, "5 min"),
+            (15, "15 min"),
+            (30, "30 min"),
+            (60, "1 hour"),
+        ];
+        let active = LOCK_AFTER
+            .iter()
+            .position(|(m, _)| *m == vs.autolock_min)
+            .unwrap_or(2);
+        let entity = cx.entity();
+        rows.push(
+            pref_row(
+                "Lock automatically",
+                "Lock the vault when this window has had no mouse or keyboard input for a while.",
+                crate::components::segmented(
+                    "vault-autolock",
+                    &LOCK_AFTER.map(|(_, l)| l),
+                    active,
+                    move |i, _w, cx| {
+                        let minutes = LOCK_AFTER[i].0;
+                        entity.update(cx, |this, cx| {
+                            this.update_settings(cx, |s| s.vault_autolock_min = minutes);
+                            this.state.status = match minutes {
+                                0 => "The vault no longer locks itself.".into(),
+                                _ => format!("The vault now locks after {} idle.", LOCK_AFTER[i].1),
+                            };
+                        });
+                    },
+                ),
+            )
+            .into_any_element(),
+        );
         rows.push(
             pref_row(
                 "Master password",

@@ -94,6 +94,9 @@ pub struct Settings {
     pub window_height: u32,
     /// Manager window was maximized when it was last closed.
     pub window_maximized: bool,
+    /// Lock the vault after this many minutes without mouse or keyboard input in the
+    /// manager window (0 = never).
+    pub vault_autolock_min: u32,
 }
 
 impl Default for Settings {
@@ -112,6 +115,7 @@ impl Default for Settings {
             window_width: 0,
             window_height: 0,
             window_maximized: false,
+            vault_autolock_min: 15,
         }
     }
 }
@@ -151,6 +155,9 @@ impl Settings {
                 "window_width" => s.window_width = v.parse().unwrap_or(s.window_width),
                 "window_height" => s.window_height = v.parse().unwrap_or(s.window_height),
                 "window_maximized" => s.window_maximized = b(v, s.window_maximized),
+                "vault_autolock_min" => {
+                    s.vault_autolock_min = v.parse().unwrap_or(s.vault_autolock_min)
+                }
                 _ => {}
             }
         }
@@ -159,7 +166,7 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\n",
+            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nvault_autolock_min={}\n",
             self.theme.key(),
             self.grid_view,
             self.sidebar_collapsed,
@@ -172,7 +179,8 @@ impl Settings {
             self.drop_paste,
             self.window_width,
             self.window_height,
-            self.window_maximized
+            self.window_maximized,
+            self.vault_autolock_min
         )
     }
 
@@ -212,6 +220,7 @@ mod tests {
             window_width: 1440,
             window_height: 900,
             window_maximized: true,
+            vault_autolock_min: 5,
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

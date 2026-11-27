@@ -89,9 +89,13 @@ impl NexDeskApp {
             height,
             clipboard: p.clipboard,
             fullscreen: p.fullscreen,
+            dynamic_resize: p.dynamic_resize,
+            require_nla: p.require_nla,
+            zero_trust: p.zero_trust,
+            // Show the security options straight away for a connection that uses them.
+            advanced: p.require_nla || p.zero_trust || p.dynamic_resize,
             speed: p.speed,
             open_dropdown: None,
-            advanced: false,
             group_initial: group.clone(),
             group,
             save_password,
@@ -186,6 +190,9 @@ impl NexDeskApp {
             match flag {
                 "clipboard" => ed.clipboard = !ed.clipboard,
                 "fullscreen" => ed.fullscreen = !ed.fullscreen,
+                "dynamic-resize" => ed.dynamic_resize = !ed.dynamic_resize,
+                "require-nla" => ed.require_nla = !ed.require_nla,
+                "zero-trust" => ed.zero_trust = !ed.zero_trust,
                 "save-password" if ed.vault_unlocked => ed.save_password = !ed.save_password,
                 "speed-lan" => ed.speed = Speed::Lan,
                 "speed-balanced" => ed.speed = Speed::Balanced,
@@ -278,6 +285,9 @@ impl NexDeskApp {
             speed: ed.speed,
             pre_command: ed.pre_cmd.read(cx).value().trim().to_string(),
             post_command: ed.post_cmd.read(cx).value().trim().to_string(),
+            dynamic_resize: ed.dynamic_resize,
+            require_nla: ed.require_nla,
+            zero_trust: ed.zero_trust,
         };
         profile.validate().map_err(str::to_string)?;
         if file_stem_for(&profile.name).is_none() {

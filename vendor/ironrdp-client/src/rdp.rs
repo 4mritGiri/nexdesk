@@ -89,8 +89,27 @@ pub enum RdpInputEvent {
 
 // ── RdpClient ─────────────────────────────────────────────────────────────────
 
+/// NexDesk patch: bytes read from / written to the server during the active session, so the
+/// viewer can show live throughput.
+#[derive(Debug, Default)]
+pub struct Traffic {
+    pub rx: core::sync::atomic::AtomicU64,
+    pub tx: core::sync::atomic::AtomicU64,
+}
+
+impl Traffic {
+    fn add_rx(&self, n: usize) {
+        self.rx.fetch_add(n as u64, core::sync::atomic::Ordering::Relaxed);
+    }
+    fn add_tx(&self, n: usize) {
+        self.tx.fetch_add(n as u64, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub struct RdpClient {
     config: Config,
+    /// NexDesk patch: live byte counters (see [`Traffic`]).
+    traffic: Arc<Traffic>,
     output_event_sender: mpsc::Sender<RdpOutputEvent>,
     input_event_sender: mpsc::UnboundedSender<RdpInputEvent>,
     input_event_receiver: mpsc::UnboundedReceiver<RdpInputEvent>,
@@ -104,6 +123,7 @@ impl RdpClient {
         let (input_event_sender, input_event_receiver) = mpsc::unbounded_channel();
         Self {
             config,
+            traffic: Arc::new(Traffic::default()),
             output_event_sender,
             input_event_sender,
             input_event_receiver,
@@ -123,6 +143,11 @@ impl RdpClient {
     /// events from the GUI thread.
     pub fn input_sender(&self) -> mpsc::UnboundedSender<RdpInputEvent> {
         self.input_event_sender.clone()
+    }
+
+    /// NexDesk patch: shared byte counters of this client's active session.
+    pub fn traffic(&self) -> Arc<Traffic> {
+        self.traffic.clone()
     }
 
     pub async fn run(mut self) {
@@ -262,6 +287,7 @@ impl RdpClient {
                 &self.output_event_sender,
                 &mut self.input_event_receiver,
                 self.config.fake_events_interval,
+                &self.traffic,
             )
             .await
             {
@@ -805,6 +831,7 @@ async fn active_session(
     output_event_sender: &mpsc::Sender<RdpOutputEvent>,
     input_event_receiver: &mut mpsc::UnboundedReceiver<RdpInputEvent>,
     fake_events_interval: Option<Duration>,
+    traffic: &Traffic,
 ) -> SessionResult<RdpControlFlow> {
     let (mut reader, mut writer) = split_tokio_framed(framed);
     let desktop_size = connection_result.desktop_size;
@@ -841,6 +868,7 @@ async fn active_session(
         let outputs = tokio::select! {
             frame = reader.read_pdu() => {
                 let (action, payload) = frame.map_err(|e| ironrdp_session::custom_err!("read frame", e))?;
+                traffic.add_rx(payload.len());
                 trace!(?action, frame_length = payload.len(), "Frame received");
                 active_stage.process(&mut image, action, &payload)?
             }
@@ -979,10 +1007,13 @@ async fn active_session(
 
         for out in outputs {
             match out {
-                ActiveStageOutput::ResponseFrame(frame) => writer
-                    .write_all(&frame)
-                    .await
-                    .map_err(|e| ironrdp_session::custom_err!("write response", e))?,
+                ActiveStageOutput::ResponseFrame(frame) => {
+                    traffic.add_tx(frame.len());
+                    writer
+                        .write_all(&frame)
+                        .await
+                        .map_err(|e| ironrdp_session::custom_err!("write response", e))?
+                }
                 ActiveStageOutput::GraphicsUpdate(_region) => {
                     let buffer: Vec<u32> = image
                         .data()

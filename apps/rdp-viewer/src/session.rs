@@ -1,12 +1,12 @@
 //! Starts one RDP session: builds the IronRDP config, TLS policy and clipboard, then runs the
 //! protocol engine on its own thread. Output events are tagged with the session id so a single
 //! window can show several sessions as tabs.
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use anyhow::Result;
 use ironrdp_client::config::{ClipboardType, ConfigBuilder, Destination};
-use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpOutputEvent};
+use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpOutputEvent, Traffic};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use nexdesk_clipboard::ClipboardHandle;
 use tokio::sync::mpsc::UnboundedSender;
@@ -21,6 +21,42 @@ pub struct Started {
     pub clip: Option<ClipboardHandle>,
     /// Only the visible tab forwards local clipboard changes to its server.
     pub clip_active: Arc<AtomicBool>,
+    /// Bytes to/from the server, for the throughput chip.
+    pub traffic: Arc<Traffic>,
+    /// Last TCP connect time to the server in ms (`u32::MAX` = not measured yet / no answer).
+    pub rtt: Arc<AtomicU32>,
+}
+
+/// Measure the round trip to the server every few seconds (a TCP connect, like the manager's
+/// probe) until the session is gone (`rtt` is then only held here).
+fn spawn_rtt_probe(host: String, port: u16, rtt: Arc<AtomicU32>) {
+    std::thread::Builder::new()
+        .name("rdp-rtt".into())
+        .spawn(move || {
+            use std::net::{TcpStream, ToSocketAddrs};
+            use std::time::{Duration, Instant};
+            while Arc::strong_count(&rtt) > 1 {
+                let ms = (host.as_str(), port)
+                    .to_socket_addrs()
+                    .ok()
+                    .and_then(|mut a| a.next())
+                    .and_then(|addr| {
+                        let t = Instant::now();
+                        TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+                            .ok()
+                            .map(|_| t.elapsed().as_millis().min(9_999) as u32)
+                    })
+                    .unwrap_or(u32::MAX);
+                rtt.store(ms, Ordering::Relaxed);
+                for _ in 0..50 {
+                    if Arc::strong_count(&rtt) <= 1 {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        })
+        .ok();
 }
 
 fn platform() -> MajorPlatformType {
@@ -47,13 +83,27 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
         .with_platform(platform())
         .with_desktop_width(spec.width)
         .with_desktop_height(spec.height)
-        .with_clipboard(if spec.clipboard {
+        .with_clipboard(if spec.clipboard && !spec.zero_trust {
             ClipboardType::Enable
         } else {
             ClipboardType::Disable
         });
     if let Some(d) = &spec.domain {
         builder = builder.with_domain(d.clone());
+    }
+    if spec.require_nla || spec.zero_trust {
+        // Offer only CredSSP: a server without NLA fails the security negotiation instead of
+        // falling back to the TLS + graphical login protocol.
+        builder = builder.with_credssp(true).with_tls(false);
+        eprintln!(
+            "{}: NLA required by the connection settings{}",
+            spec.host,
+            if spec.zero_trust {
+                " (zero trust: clipboard and file transfer off)"
+            } else {
+                ""
+            }
+        );
     }
     let balanced = P::DISABLE_WALLPAPER
         | P::DISABLE_FULLWINDOWDRAG
@@ -123,13 +173,21 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
 
     // Protocol engine runs on its own tokio runtime; the UI thread owns the window.
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<RdpOutputEvent>(64);
+    let rtt = Arc::new(AtomicU32::new(u32::MAX));
+    spawn_rtt_probe(
+        config.destination().name().to_string(),
+        config.destination().port(),
+        rtt.clone(),
+    );
     let mut client = RdpClient::new(config, out_tx);
     let input_tx = client.input_sender();
+    let traffic = client.traffic();
 
     // ---- Clipboard: real Linux backend instead of IronRDP's no-op stub
     let clip_active = Arc::new(AtomicBool::new(true));
     let mut clip_handle = None;
-    if spec.clipboard {
+    // Zero trust: the clipboard backend (text, images and file transfer) is never built.
+    if spec.clipboard && !spec.zero_trust {
         let sink_tx = input_tx.clone();
         let gate = clip_active.clone();
         let clip = nexdesk_clipboard::LinuxClipboard::new(
@@ -167,5 +225,7 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
         input_tx,
         clip: clip_handle,
         clip_active,
+        traffic,
+        rtt,
     })
 }

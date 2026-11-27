@@ -111,6 +111,8 @@ pub struct NexDeskApp {
     pub tables: crate::components::table::Tables,
     /// When the window was last resized and the new size is not on disk yet.
     window_resized_at: Option<std::time::Instant>,
+    /// Last mouse or keyboard input in this window, for the vault idle auto-lock.
+    pub(crate) last_activity: std::time::Instant,
     pub log_entries: Vec<logs::Entry>,
     conn_log: Vec<logs::Entry>,
     pub probes: HostProbes,
@@ -200,6 +202,8 @@ pub struct VaultStatus {
     pub exists: bool,
     pub unlocked: bool,
     pub count: usize,
+    /// Idle minutes before the vault locks itself (0 = never).
+    pub autolock_min: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -222,6 +226,9 @@ pub struct Editor {
     height: Entity<TextInput>,
     clipboard: bool,
     fullscreen: bool,
+    dynamic_resize: bool,
+    require_nla: bool,
+    zero_trust: bool,
     speed: Speed,
     open_dropdown: Option<&'static str>,
     advanced: bool,
@@ -285,6 +292,7 @@ impl NexDeskApp {
             sidebar_hover: None,
             tables: Default::default(),
             window_resized_at: None,
+            last_activity: std::time::Instant::now(),
             log_entries: Vec::new(),
             conn_log: Vec::new(),
             probes: HostProbes::new(),

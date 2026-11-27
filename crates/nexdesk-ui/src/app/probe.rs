@@ -163,6 +163,24 @@ impl NexDeskApp {
         }
         self.clear_expired_clipboard(cx);
         self.save_window_size_if_settled();
+        self.autolock_vault_if_idle(cx);
+    }
+
+    /// Lock an unlocked vault after the configured idle time (Settings → Password vault).
+    fn autolock_vault_if_idle(&mut self, cx: &mut Context<Self>) {
+        let minutes = self.prefs.vault_autolock_min;
+        if minutes == 0 || self.vault.is_none() {
+            return;
+        }
+        let idle = self.last_activity.elapsed();
+        if idle >= std::time::Duration::from_secs(u64::from(minutes) * 60) {
+            self.lock_vault(cx);
+            self.state.status = format!(
+                "Vault locked after {minutes} minute{} without activity.",
+                if minutes == 1 { "" } else { "s" }
+            );
+            cx.notify();
+        }
     }
 
     /// Bring a session window to the front.

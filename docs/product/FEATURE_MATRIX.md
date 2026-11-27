@@ -38,7 +38,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 
 | Feature | Feasibility | Status | How |
 |---|---|---|---|
-| Dynamic resolution on window resize | Medium | **Planned P1** | IronRDP DisplayControl DVC (`--dynamic-resize` exists, experimental); debounce resizes, send `DISPLAYCONTROL_MONITOR_LAYOUT` |
+| Dynamic resolution on window resize | Medium | **Done** | IronRDP DisplayControl DVC; per-connection "Resize with the window" (editor → Advanced, `dynamic resolution:i:1`), resizes debounced 150 ms |
 | Scaling toggle (1:1 with scrollbars / fit) | Easy | **Done** | toolbar button; edge-scroll panning, slim scroll indicators (`scale::View`) |
 | Instant screenshot to `~/Pictures` | Easy | **Done** | toolbar camera; PNG, XDG pictures dir, never overwrites (`shot.rs`) |
 | Send Ctrl+Alt+Del / Win+L | Easy | **Partly done** | Ctrl+Alt+Del: toolbar button + Ctrl+Alt+End. Win+L still to do |
@@ -75,9 +75,9 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 | First-launch wizard (vault vs system keyring) | Easy | **Partly done**: vault setup is in Preferences; a first-run wizard and the keyring choice are **Planned P2** | |
 | GNOME Keyring / KWallet (Secret Service) | Medium | **Planned P1** | `secret-service` crate; per-app attribute scoping, warn about the "any unlocked-session app can read" limitation |
 | Plaintext-never rule | Easy | **Done** | passwords not in profiles or `.rdp` files |
-| Auto-lock after idle / on session lock | Easy | **Planned P1** | manual Lock exists; idle timeout and screen-lock hook still to do |
-| Zero-trust profile toggle (block clipboard, files, drives) | Easy | **Planned P1** | engine refuses to build the backend; enforced client-side. Admin policy file in P4 |
-| TLS only / refuse RDP-security fallback | Easy | **Planned P1** | require TLS or CredSSP, never legacy RDP encryption; setting `Require NLA` |
+| Auto-lock after idle / on session lock | Easy | **Partly done** | idle auto-lock done (Settings → Password vault: never / 5 / 15 / 30 / 60 min, default 15); desktop screen-lock hook still to do |
+| Zero-trust profile toggle (block clipboard, files, drives) | Easy | **Done** | per-connection "Zero trust": the engine never builds the clipboard backend (text, images, files) and NLA is required; stricter flags in an imported `.rdp` are honoured, never loosened. Admin policy file in P4 |
+| TLS only / refuse RDP-security fallback | Easy | **Done** | per-connection `Require NLA`: only CredSSP is offered (`with_credssp(true).with_tls(false)`), so servers without NLA fail negotiation |
 | Find RDP computers on the local subnet | Medium | **Done** | Devices > Scan network: TCP 3389 on own /24 per interface, reverse-DNS names, Add/Connect buttons (`discover.rs`). mDNS/NetBIOS names and non-default ports are future work |
 | Pre-connection baseline check | Medium | **Planned P2** | cert validity/expiry/key size, TLS version, NLA offered; scanning other people's networks is out of scope (legal and unreliable); the Devices scan below only probes your own subnet on request |
 | PAM / polkit unlock of vault | Medium | **Planned P3** | polkit action, fingerprint if the system provides it |

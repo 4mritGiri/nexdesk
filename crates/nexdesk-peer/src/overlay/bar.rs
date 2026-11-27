@@ -21,10 +21,42 @@ const TOOL_STEP: i32 = 32;
 const LIGHT_STEP: i32 = 28;
 const TEXT: f32 = 12.5;
 
+/// Window edge the floating (full-screen) bar hangs from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BarEdge {
+    #[default]
+    Top,
+    Bottom,
+}
+
+/// Horizontal position of the floating bar along its edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BarAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// Where to put the floating bar: resting at a corner / edge centre, or following a drag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarPlace {
+    Snapped(BarEdge, BarAlign),
+    /// Top-left corner while the user drags it.
+    Free(i32, i32),
+}
+
+/// Gap between a corner-placed bar and the side of the screen.
+pub const CORNER_GAP: i32 = 12;
+
 #[derive(Debug, Clone)]
 pub struct Bar {
     pub rect: Rect,
     pub docked: bool,
+    /// Edge the floating bar hangs from (decides which corners are round).
+    pub edge: BarEdge,
+    /// Being dragged: drawn as a free-floating pill.
+    pub free: bool,
     pub u: i32,
     /// Clickable buttons, window buttons first.
     pub buttons: Vec<(Action, Rect)>,
@@ -125,6 +157,8 @@ pub fn bar_layout(win_w: u32, u: i32, docked: bool, items: &[BarItem]) -> Bar {
     Bar {
         rect: Rect { x, y: 0, w, h },
         docked,
+        edge: BarEdge::Top,
+        free: false,
         u,
         buttons,
         tab: Rect {
@@ -133,6 +167,112 @@ pub fn bar_layout(win_w: u32, u: i32, docked: bool, items: &[BarItem]) -> Bar {
             w: tw,
             h: 28 * u,
         },
+    }
+}
+
+/// Move a floating bar (laid out by [`bar_layout`]) to `place`. Docked headers stay put.
+pub fn place_bar(mut bar: Bar, win_w: u32, win_h: u32, place: BarPlace) -> Bar {
+    if bar.docked {
+        return bar;
+    }
+    let (win_w, win_h) = (win_w as i32, win_h as i32);
+    let (w, h, gap) = (bar.rect.w, bar.rect.h, CORNER_GAP * bar.u);
+    let (x, y) = match place {
+        BarPlace::Free(x, y) => {
+            bar.free = true;
+            (
+                x.clamp(0, (win_w - w).max(0)),
+                y.clamp(0, (win_h - h).max(0)),
+            )
+        }
+        BarPlace::Snapped(edge, align) => {
+            bar.edge = edge;
+            let x = match align {
+                BarAlign::Left => gap.min((win_w - w).max(0)),
+                BarAlign::Center => (win_w - w) / 2,
+                BarAlign::Right => (win_w - w - gap).max(0),
+            };
+            let y = match edge {
+                BarEdge::Top => 0,
+                BarEdge::Bottom => (win_h - h).max(0),
+            };
+            (x, y)
+        }
+    };
+    let (dx, dy) = (x - bar.rect.x, y - bar.rect.y);
+    let shift = |r: &mut Rect| {
+        r.x += dx;
+        r.y += dy;
+    };
+    shift(&mut bar.rect);
+    shift(&mut bar.tab);
+    for (_, r) in &mut bar.buttons {
+        shift(r);
+    }
+    bar
+}
+
+/// Nearest corner / edge centre for a bar dropped at `r`.
+pub fn snap_place(r: Rect, win_w: u32, win_h: u32) -> (BarEdge, BarAlign) {
+    let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
+    let (win_w, win_h) = (win_w as i32, win_h as i32);
+    let edge = if cy < win_h / 2 {
+        BarEdge::Top
+    } else {
+        BarEdge::Bottom
+    };
+    let align = if cx < win_w / 3 {
+        BarAlign::Left
+    } else if cx > win_w * 2 / 3 {
+        BarAlign::Right
+    } else {
+        BarAlign::Center
+    };
+    (edge, align)
+}
+
+/// Saved-preference name of a resting place ("top-left", "bottom", ...).
+pub fn place_name(edge: BarEdge, align: BarAlign) -> &'static str {
+    match (edge, align) {
+        (BarEdge::Top, BarAlign::Left) => "top-left",
+        (BarEdge::Top, BarAlign::Center) => "top",
+        (BarEdge::Top, BarAlign::Right) => "top-right",
+        (BarEdge::Bottom, BarAlign::Left) => "bottom-left",
+        (BarEdge::Bottom, BarAlign::Center) => "bottom",
+        (BarEdge::Bottom, BarAlign::Right) => "bottom-right",
+    }
+}
+
+pub fn parse_place(name: &str) -> Option<(BarEdge, BarAlign)> {
+    Some(match name.trim() {
+        "top-left" => (BarEdge::Top, BarAlign::Left),
+        "top" => (BarEdge::Top, BarAlign::Center),
+        "top-right" => (BarEdge::Top, BarAlign::Right),
+        "bottom-left" => (BarEdge::Bottom, BarAlign::Left),
+        "bottom" => (BarEdge::Bottom, BarAlign::Center),
+        "bottom-right" => (BarEdge::Bottom, BarAlign::Right),
+        _ => return None,
+    })
+}
+
+/// `<config>/nexdesk/viewer-bar`, shared with the RDP viewer so both bars sit in the same place.
+fn place_file() -> Option<std::path::PathBuf> {
+    nexdesk_core::settings::default_path().and_then(|p| p.parent().map(|d| d.join("viewer-bar")))
+}
+
+pub fn load_place() -> (BarEdge, BarAlign) {
+    place_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| parse_place(&t))
+        .unwrap_or_default()
+}
+
+pub fn save_place(edge: BarEdge, align: BarAlign) {
+    if let Some(p) = place_file() {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, place_name(edge, align));
     }
 }
 
@@ -173,18 +313,38 @@ pub fn draw_bar(c: &mut Canvas, bar: &Bar, items: &[BarItem], v: &BarView, hover
     if bar.docked {
         c.fill(r.x, r.y, r.w, r.h, BAR);
         c.fill(r.x, r.y + r.h - u, r.w, u, EDGE);
+    } else if bar.free {
+        // being dragged: a free-floating pill with an accent outline
+        c.rrect(
+            r.x - 2 * u,
+            r.y - 2 * u,
+            r.w + 4 * u,
+            r.h + 4 * u,
+            17.0 * u as f32,
+            ACCENT,
+            1.0,
+        );
+        c.rrect(r.x, r.y, r.w, r.h, 15.0 * u as f32, BAR, 1.0);
     } else {
-        // hangs from the top edge: the top corners are pushed off the window, only the bottom ones show
+        // hangs from its edge: the corners on that edge are pushed off the window
+        let (top, extra) = match bar.edge {
+            BarEdge::Top => (r.y - 20 * u, 20 * u),
+            BarEdge::Bottom => (r.y, 20 * u),
+        };
+        let outline_top = match bar.edge {
+            BarEdge::Top => top,
+            BarEdge::Bottom => top - u,
+        };
         c.rrect(
             r.x - u,
-            -20 * u,
+            outline_top,
             r.w + 2 * u,
-            r.h + 20 * u + u,
+            r.h + extra + u,
             16.0 * u as f32,
             EDGE,
             1.0,
         );
-        c.rrect(r.x, -20 * u, r.w, r.h + 20 * u, 15.0 * u as f32, BAR, 1.0);
+        c.rrect(r.x, top, r.w, r.h + extra, 15.0 * u as f32, BAR, 1.0);
     }
     let cy = r.y + r.h / 2;
     for (action, b) in &bar.buttons {
@@ -261,8 +421,8 @@ pub fn draw_bar(c: &mut Canvas, bar: &Bar, items: &[BarItem], v: &BarView, hover
         let label = fit(v.title, fs, t.w - 22 * u - 12 * u);
         c.text(t.x + 22 * u, cy - line_height(fs) / 2, &label, fs, FG);
     }
-    // tooltip under the hovered button
-    if let Some(a) = hover {
+    // tooltip on the open side of the bar (below at the top, above at the bottom)
+    if let Some(a) = hover.filter(|_| !bar.free) {
         if let (Some(text), Some((_, b))) =
             (tip(a, items, v), bar.buttons.iter().find(|(x, _)| *x == a))
         {
@@ -271,7 +431,11 @@ pub fn draw_bar(c: &mut Canvas, bar: &Bar, items: &[BarItem], v: &BarView, hover
             let (bw, bh) = (tw + 16 * u, 22 * u);
             let cx = b.x + b.w / 2;
             let bx = (cx - bw / 2).clamp(2 * u, (c.w as i32 - bw - 2 * u).max(2 * u));
-            let by = r.h + 6 * u;
+            let by = if !bar.docked && bar.edge == BarEdge::Bottom {
+                r.y - bh - 6 * u
+            } else {
+                r.y + r.h + 6 * u
+            };
             c.rrect(
                 bx - u,
                 by - u,

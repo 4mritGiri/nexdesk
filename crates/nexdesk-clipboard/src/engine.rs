@@ -54,6 +54,8 @@ pub(crate) enum EngineMsg {
         reply: Reply,
     },
     OfferFiles(Vec<PathBuf>),
+    /// Save the remote clipboard's files into this local directory.
+    SaveTo(PathBuf),
     DownloadDone {
         gen: u64,
         result: Result<Vec<PathBuf>, String>,
@@ -242,6 +244,8 @@ struct Engine {
     cancel: Arc<AtomicBool>,
     staging_base: PathBuf,
     staging: VecDeque<StagingDir>,
+    /// "Pull": copy the downloaded remote files here once they are local.
+    save_to: Option<PathBuf>,
 }
 
 pub(crate) struct EngineHandle {
@@ -260,7 +264,7 @@ pub(crate) fn spawn_with(
     let staging_base = cfg.staging_root.join(format!("p{}", std::process::id()));
     sweep_stale(&cfg.staging_root);
     let eng = Engine {
-        file_server: spawn_file_server(sink.clone()),
+        file_server: spawn_file_server(sink.clone(), cfg.transfers.clone()),
         cfg,
         sink,
         tx: tx.clone(),
@@ -284,6 +288,7 @@ pub(crate) fn spawn_with(
         cancel: Arc::new(AtomicBool::new(false)),
         staging_base,
         staging: VecDeque::new(),
+        save_to: None,
     };
     std::thread::Builder::new()
         .name("nexdesk-clip-engine".into())
@@ -391,10 +396,15 @@ impl Engine {
                     self.offer_table(table);
                 }
             }
+            EngineMsg::SaveTo(dir) => self.save_to_dir(dir),
             EngineMsg::DownloadDone { gen, result } => {
                 if gen == self.gen {
+                    let save_to = self.save_to.take();
                     self.files = match result {
                         Ok(paths) => {
+                            if let Some(dir) = save_to {
+                                spawn_save(paths.clone(), dir, self.cfg.transfers.clone());
+                            }
                             nexdesk_core::logs::file(
                                 nexdesk_core::logs::Level::Info,
                                 "Remote -> local",
@@ -572,8 +582,27 @@ impl Engine {
 
     // ============================================================ remote -> local
 
+    /// "Pull": save the remote clipboard's files into `dir`, downloading them first if needed.
+    fn save_to_dir(&mut self, dir: PathBuf) {
+        match &self.files {
+            FilesState::Done(paths) => {
+                spawn_save(paths.clone(), dir, self.cfg.transfers.clone());
+            }
+            FilesState::Listed { .. } => {
+                self.save_to = Some(dir);
+                self.start_download();
+            }
+            FilesState::Listing | FilesState::Downloading => self.save_to = Some(dir),
+            FilesState::Idle | FilesState::Failed => self
+                .cfg
+                .transfers
+                .notify("Nothing to pull: copy files on the remote computer first (Ctrl+C there)."),
+        }
+    }
+
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
         // New remote clipboard content invalidates everything fetched for the old one.
+        self.save_to = None;
         self.gen += 1;
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
@@ -711,7 +740,7 @@ impl Engine {
                 "",
             );
             self.files = FilesState::Listed { files, lock };
-            if total <= self.cfg.prefetch_limit {
+            if total <= self.cfg.prefetch_limit || self.save_to.is_some() {
                 self.start_download();
             }
             self.flush_waiters();
@@ -753,6 +782,7 @@ impl Engine {
             router: self.router.clone(),
             cancel: self.cancel.clone(),
             tx: self.tx.clone(),
+            transfers: self.cfg.transfers.clone(),
         };
         std::thread::Builder::new()
             .name("nexdesk-clip-download".into())
@@ -916,6 +946,7 @@ struct DownloadCtx {
     router: Arc<StreamRouter>,
     cancel: Arc<AtomicBool>,
     tx: Sender<EngineMsg>,
+    transfers: crate::progress::Transfers,
 }
 
 impl DownloadCtx {
@@ -985,36 +1016,105 @@ impl DownloadCtx {
                 }
             };
             entry.size = size;
-            let mut out =
-                std::fs::File::create(&path).map_err(|e| format!("cannot create {path:?}: {e}"))?;
+            let tid = self.transfers.start(&d.name, false, size);
+            let fail = |e: String| {
+                self.transfers.finish(tid, Err(e.clone()));
+                e
+            };
+            let mut out = std::fs::File::create(&path)
+                .map_err(|e| fail(format!("cannot create {path:?}: {e}")))?;
             let mut pos = 0u64;
             while pos < size {
                 if self.cancel.load(Ordering::Relaxed) {
-                    return Err("cancelled".into());
+                    return Err(fail("cancelled".into()));
                 }
                 let want = (size - pos).min(CHUNK) as u32;
-                let data = self.router.request(
-                    &self.sink,
-                    FileContentsRequest {
-                        stream_id: 0,
-                        index: i as i32,
-                        flags: FileContentsFlags::RANGE,
-                        position: pos,
-                        requested_size: want,
-                        data_id: self.lock,
-                    },
-                    CHUNK_TIMEOUT,
-                )?;
+                let data = self
+                    .router
+                    .request(
+                        &self.sink,
+                        FileContentsRequest {
+                            stream_id: 0,
+                            index: i as i32,
+                            flags: FileContentsFlags::RANGE,
+                            position: pos,
+                            requested_size: want,
+                            data_id: self.lock,
+                        },
+                        CHUNK_TIMEOUT,
+                    )
+                    .map_err(fail)?;
                 if data.is_empty() {
-                    return Err(format!("unexpected end of data in {:?}", d.name));
+                    return Err(fail(format!("unexpected end of data in {:?}", d.name)));
                 }
                 let take = data.len().min(want as usize);
                 out.write_all(&data[..take])
-                    .map_err(|e| format!("write failed: {e}"))?;
+                    .map_err(|e| fail(format!("write failed: {e}")))?;
                 pos += take as u64;
+                self.transfers.progress(tid, pos);
             }
+            self.transfers.finish(tid, Ok(()));
             entries.push(entry);
         }
         Ok(staging.top_level_paths(&entries))
+    }
+}
+
+/// Copy downloaded remote files (staging paths) into `dir` on a worker thread, never
+/// overwriting: an existing name gets " (1)", " (2)", ... before its extension.
+fn spawn_save(paths: Vec<PathBuf>, dir: PathBuf, transfers: crate::progress::Transfers) {
+    std::thread::Builder::new()
+        .name("nexdesk-clip-save".into())
+        .spawn(move || {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                transfers.notify(format!("Cannot create {}: {e}", dir.display()));
+                return;
+            }
+            let mut saved = 0usize;
+            for p in &paths {
+                let Some(name) = p.file_name() else { continue };
+                let target = unique_target(&dir, &name.to_string_lossy());
+                match copy_tree(p, &target) {
+                    Ok(()) => saved += 1,
+                    Err(e) => {
+                        transfers.notify(format!("Could not save {}: {e}", name.to_string_lossy()));
+                        return;
+                    }
+                }
+            }
+            transfers.notify(format!("Saved {saved} item(s) to {}", dir.display()));
+        })
+        .ok();
+}
+
+fn unique_target(dir: &std::path::Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (1..10_000)
+        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
+/// Copy a file or a directory tree; symlinks are not followed.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy_tree(&e.path(), &to.join(e.file_name()))?;
+        }
+        Ok(())
+    } else if meta.is_file() {
+        std::fs::copy(from, to).map(|_| ())
+    } else {
+        Ok(())
     }
 }

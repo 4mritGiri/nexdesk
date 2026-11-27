@@ -91,7 +91,8 @@ const SMALL: f32 = 11.5;
 mod bar;
 pub mod icons;
 pub use bar::{
-    bar_layout, dot_idle, dot_live, dot_paused, draw_bar, Bar, BarView, HEADER_H, HOT_EDGE,
+    bar_layout, dot_idle, dot_live, dot_paused, draw_bar, load_place, place_bar, place_name,
+    save_place, snap_place, Bar, BarAlign, BarEdge, BarPlace, BarView, HEADER_H, HOT_EDGE,
 };
 
 // ---- chat panel ------------------------------------------------------------------------------
@@ -480,6 +481,58 @@ mod tests {
         // narrow window: still inside
         let narrow = bar_layout(300, 1, false, &it);
         assert!(narrow.rect.x >= 0 && narrow.rect.w <= 300);
+    }
+
+    #[test]
+    fn floating_bar_moves_to_corners_and_snaps() {
+        let it = items();
+        let base = bar_layout(1280, 1, false, &it);
+        // bottom-right: flush with the bottom, a gap from the right side, buttons follow
+        let b = place_bar(
+            base.clone(),
+            1280,
+            720,
+            BarPlace::Snapped(BarEdge::Bottom, BarAlign::Right),
+        );
+        assert_eq!(b.rect.y + b.rect.h, 720);
+        assert_eq!(b.rect.x + b.rect.w, 1280 - bar::CORNER_GAP);
+        let close = b.buttons[0].1;
+        assert!(b
+            .rect
+            .contains(f64::from(close.x + 2), f64::from(close.y + 2)));
+        assert_eq!(
+            hit_test(
+                Some(&b),
+                None,
+                f64::from(close.x + 3),
+                f64::from(close.y + 3)
+            ),
+            Some(Hit::Bar(Action::Close))
+        );
+        // a drag is clamped inside the window, and dropping near a corner snaps to it
+        let free = place_bar(base.clone(), 1280, 720, BarPlace::Free(5000, -40));
+        assert!(free.free && free.rect.x + free.rect.w <= 1280 && free.rect.y == 0);
+        assert_eq!(
+            snap_place(free.rect, 1280, 720),
+            (BarEdge::Top, BarAlign::Right)
+        );
+        let low_left = place_bar(base.clone(), 1280, 720, BarPlace::Free(0, 700));
+        assert_eq!(
+            snap_place(low_left.rect, 1280, 720),
+            (BarEdge::Bottom, BarAlign::Left)
+        );
+        // docked headers never move
+        let docked = place_bar(
+            bar_layout(1280, 1, true, &it),
+            1280,
+            720,
+            BarPlace::Free(300, 300),
+        );
+        assert_eq!((docked.rect.x, docked.rect.y), (0, 0));
+        assert_eq!(
+            bar::parse_place(place_name(BarEdge::Bottom, BarAlign::Center)),
+            Some((BarEdge::Bottom, BarAlign::Center))
+        );
     }
 
     #[test]

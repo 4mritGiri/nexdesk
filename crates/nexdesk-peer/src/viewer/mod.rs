@@ -35,6 +35,16 @@ enum Ev {
     SendDone,
 }
 
+/// A drag of the floating (full-screen) toolbar.
+#[derive(Clone, Copy)]
+struct BarDrag {
+    start: (f64, f64),
+    /// Pointer position inside the bar when the drag began.
+    grab: (i32, i32),
+    /// Bar origin while it follows the pointer; `None` until it moved a few pixels (a click).
+    pos: Option<(i32, i32)>,
+}
+
 struct App {
     window: Option<Arc<Window>>,
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
@@ -62,6 +72,10 @@ struct App {
     local_locked: bool,
     /// Keep the floating bar (full screen) visible.
     pinned: bool,
+    /// Resting place of the floating bar, chosen by dragging it (saved between runs).
+    bar_place: (overlay::BarEdge, overlay::BarAlign),
+    /// Drag of the floating bar in progress.
+    bar_drag: Option<BarDrag>,
     /// Use the system title bar instead of our own header.
     native_frame: bool,
     last_header_click: Option<Instant>,
@@ -159,6 +173,17 @@ impl App {
         } else {
             Fit::new(sc.w, sc.h, w, h).map(View::Fit)
         }
+    }
+
+    /// The toolbar laid out for the current window, at its resting place or under a drag.
+    fn bar_geom(&self, w: u32) -> overlay::Bar {
+        let h = self.win_size().map_or(0, |(_, h)| h);
+        let bar = overlay::bar_layout(w, self.ui(), self.docked(), &self.bar_items());
+        let place = match self.bar_drag.and_then(|d| d.pos) {
+            Some((x, y)) => overlay::BarPlace::Free(x, y),
+            None => overlay::BarPlace::Snapped(self.bar_place.0, self.bar_place.1),
+        };
+        overlay::place_bar(bar, w, h, place)
     }
 
     fn bar_items(&self) -> Vec<BarItem> {
@@ -277,10 +302,7 @@ impl App {
     /// The overlay control under the pointer, if any.
     fn hit_at(&self, x: f64, y: f64) -> Option<Hit> {
         let (w, _) = self.win_size()?;
-        let items = self.bar_items();
-        let bar = self
-            .bar_visible()
-            .then(|| overlay::bar_layout(w, self.ui(), self.docked(), &items));
+        let bar = self.bar_visible().then(|| self.bar_geom(w));
         overlay::hit_test(bar.as_ref(), self.chat_geom().as_ref(), x, y)
     }
 
@@ -291,6 +313,7 @@ impl App {
     fn bar_visible(&self) -> bool {
         self.docked()
             || (self.fullscreen && self.pinned)
+            || self.bar_drag.is_some()
             || self.bar_open
             || self.bar_until.map(|t| t > Instant::now()).unwrap_or(false)
     }
@@ -324,7 +347,8 @@ impl App {
             .filter(|(_, t)| *t > Instant::now())
             .map(|(m, _)| m.clone());
         let chat_geom = self.chat_geom();
-        let (docked, docked_h, ui) = (self.docked(), self.header_h(), self.ui());
+        let bar_geom = self.bar_geom(self.win_size().map_or(0, |(w, _)| w));
+        let docked_h = self.header_h();
         let title = match self.delay_ms {
             Some(ms) => format!("{}  \u{b7}  {ms} ms", self.title),
             None => self.title.clone(),
@@ -381,7 +405,7 @@ impl App {
             );
         }
         if visible {
-            let bar = overlay::bar_layout(size.width, ui, docked, &items);
+            let bar = bar_geom;
             let view = overlay::BarView {
                 title: &title,
                 dot,
@@ -599,11 +623,26 @@ impl App {
         let Some((w, _)) = self.win_size() else {
             return;
         };
-        let items = self.bar_items();
-        let bar = overlay::bar_layout(w, self.ui(), self.docked(), &items);
-        // The floating bar (full screen) opens at the top edge and stays open while the pointer is on it.
-        // It starts at y = 0, so there is no gap the pointer can fall through on its way down.
-        if y < f64::from(overlay::HOT_EDGE) || bar.rect.contains(x, y) {
+        // Dragging the floating bar: it follows the pointer (and swallows the movement).
+        let threshold = f64::from(5 * self.ui());
+        if let Some(d) = self.bar_drag.as_mut() {
+            let moved = d.pos.is_some() || (x - d.start.0).hypot(y - d.start.1) >= threshold;
+            if moved {
+                d.pos = Some((x as i32 - d.grab.0, y as i32 - d.grab.1));
+                self.bar_open = true;
+                self.redraw();
+                return;
+            }
+        }
+        let bar = self.bar_geom(w);
+        let win_h = self.win_size().map_or(0, |(_, h)| h);
+        // The floating bar opens when the pointer touches the edge it hangs from (top or bottom)
+        // and stays open while the pointer is on it. It is flush with that edge, so there is no gap.
+        let at_edge = match self.bar_place.0 {
+            overlay::BarEdge::Top => y < f64::from(overlay::HOT_EDGE),
+            overlay::BarEdge::Bottom => y > f64::from(win_h as i32 - overlay::HOT_EDGE),
+        };
+        if at_edge || bar.rect.contains(x, y) {
             if !self.docked() && !self.bar_open {
                 self.bar_open = true;
                 self.redraw();
@@ -915,7 +954,18 @@ impl ApplicationHandler<Ev> for App {
                                         }
                                     }
                                 }
-                                Hit::ChatPanel | Hit::BarBackground => {}
+                                Hit::BarBackground => {
+                                    // empty part of the full-screen bar: start dragging it
+                                    let (x, y) = self.cursor;
+                                    let r =
+                                        self.bar_geom(self.win_size().map_or(0, |(w, _)| w)).rect;
+                                    self.bar_drag = Some(BarDrag {
+                                        start: (x, y),
+                                        grab: (x as i32 - r.x, y as i32 - r.y),
+                                        pos: None,
+                                    });
+                                }
+                                Hit::ChatPanel => {}
                             }
                         }
                         return;
@@ -925,6 +975,24 @@ impl ApplicationHandler<Ev> for App {
                         self.chat_focus = false;
                         self.redraw();
                     }
+                } else if let Some(d) = self.bar_drag.take() {
+                    // end of a toolbar drag: snap to the nearest corner / edge centre and remember it
+                    self.ui_click = false;
+                    if d.pos.is_some() {
+                        if let Some((w, h)) = self.win_size() {
+                            self.bar_drag = Some(d);
+                            let r = self.bar_geom(w).rect;
+                            self.bar_drag = None;
+                            self.bar_place = overlay::snap_place(r, w, h);
+                            overlay::save_place(self.bar_place.0, self.bar_place.1);
+                            self.say(format!(
+                                "Toolbar moved to the {}",
+                                overlay::place_name(self.bar_place.0, self.bar_place.1)
+                            ));
+                        }
+                    }
+                    self.redraw();
+                    return;
                 } else if self.ui_click {
                     self.ui_click = false;
                     return;
@@ -1352,6 +1420,8 @@ pub fn run() {
         last_ping: Instant::now(),
         local_locked,
         pinned: false,
+        bar_place: overlay::load_place(),
+        bar_drag: None,
         native_frame: std::env::args().any(|a| a == "--native-frame"),
         last_header_click: None,
         ui_click: false,

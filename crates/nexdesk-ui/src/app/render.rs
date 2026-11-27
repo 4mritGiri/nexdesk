@@ -382,6 +382,16 @@ impl Render for NexDeskApp {
             .relative()
             .key_context("NexDesk")
             .track_focus(&self.root_focus)
+            // Any input counts as activity for the vault idle auto-lock (no repaint needed).
+            .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _w, _cx| {
+                this.last_activity = std::time::Instant::now();
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _w, _cx| {
+                this.last_activity = std::time::Instant::now();
+            }))
+            .capture_key_down(cx.listener(|this, _: &gpui::KeyDownEvent, _w, _cx| {
+                this.last_activity = std::time::Instant::now();
+            }))
             .on_action(cx.listener(|this, _: &AppEscape, window, cx| this.escape(window, cx)))
             .on_action(cx.listener(|this, _: &AppConfirm, window, cx| this.confirm(window, cx)))
             .on_action(cx.listener(|this, _: &AppCommandPalette, window, cx| {

@@ -162,8 +162,10 @@ fn raise_window(pid: u32) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err("Could not raise the session window (needs xdotool on X11). Use your taskbar instead."
-            .into())
+        Err(
+            "Could not raise the session window (needs xdotool on X11). Use your taskbar instead."
+                .into(),
+        )
     }
 }
 
@@ -271,7 +273,10 @@ impl SessionManager {
         let pid = {
             let g = self.inner.lock().expect("session manager poisoned");
             let s = g.sessions.get(&id).ok_or("That session has ended.")?;
-            s.child.as_ref().map(|c| c.id()).ok_or("The session has no window yet.")?
+            s.child
+                .as_ref()
+                .map(|c| c.id())
+                .ok_or("The session has no window yet.")?
         };
         raise_window(pid)
     }
@@ -318,8 +323,17 @@ impl SessionManager {
             cmd.arg("-d").arg(profile.domain.trim());
         }
         cmd.arg("--perf").arg(profile.speed.cli());
-        if !profile.clipboard {
+        if !profile.clipboard || profile.zero_trust {
             cmd.arg("--no-clipboard");
+        }
+        if profile.zero_trust {
+            cmd.arg("--zero-trust");
+        }
+        if profile.require_nla || profile.zero_trust {
+            cmd.arg("--require-nla");
+        }
+        if profile.dynamic_resize {
+            cmd.arg("--dynamic-resize");
         }
         let prefs = nexdesk_core::settings::Settings::load();
         if profile.fullscreen || prefs.start_fullscreen {

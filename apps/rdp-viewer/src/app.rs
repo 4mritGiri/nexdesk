@@ -4,16 +4,18 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::chrome::{self, PanelHit};
 use crate::ipc::Spec;
 use crate::tls::CertInfo;
-use crate::ui::{self, BarHit, Canvas, Modal, ModalHit, TabInfo, TabState, Toast, Toolbar};
-use ironrdp_client::rdp::{RdpInputEvent, RdpOutputEvent};
+use crate::ui::{self, BarHit, Canvas, Modal, ModalHit, Stats, TabInfo, TabState, Toast, Toolbar};
+use ironrdp_client::rdp::{RdpInputEvent, RdpOutputEvent, Traffic};
 use ironrdp_input::{
     Database, MouseButton as RdpButton, MousePosition, Operation, Scancode, WheelRotations,
 };
 use nexdesk_clipboard::ClipboardHandle;
 use nexdesk_core::scale::{Actual, Fit, View};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
@@ -45,6 +47,108 @@ pub enum UserEvent {
     },
     /// The process that handed over session `id` went away: close its tab.
     CloseSession(u64),
+    /// Files chosen in the "Send files" picker for session `id`.
+    PickedFiles(u64, Vec<PathBuf>),
+}
+
+/// Per-session live data for the bar, the security card and the transfer panel.
+struct Live {
+    traffic: Option<Arc<Traffic>>,
+    rtt: Option<Arc<AtomicU32>>,
+    frames: u32,
+    last: (u64, u64),
+    sample_at: Instant,
+    stats: Option<Stats>,
+    host: String,
+    secure: bool,
+    /// Card text, e.g. "Encrypted · TLS · NLA required".
+    security_line: String,
+    /// Menu text, e.g. "TLS · NLA".
+    security_short: String,
+    quality: String,
+    /// Show the security card until then.
+    card_until: Option<Instant>,
+    /// Newest transfer already seen (a newer running one opens the panel).
+    seen_transfer: u64,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            traffic: None,
+            rtt: None,
+            frames: 0,
+            last: (0, 0),
+            sample_at: Instant::now(),
+            stats: None,
+            host: String::new(),
+            secure: false,
+            security_line: String::new(),
+            security_short: String::new(),
+            quality: String::new(),
+            card_until: None,
+            seen_transfer: 0,
+        }
+    }
+}
+
+impl Live {
+    fn new(spec: &Spec, traffic: Arc<Traffic>, rtt: Arc<AtomicU32>) -> Self {
+        let secure = spec.tls != crate::tls::Policy::Insecure;
+        let nla = spec.require_nla || spec.zero_trust;
+        let (line, short) = if !secure {
+            (
+                "Encrypted (TLS) · certificate NOT verified".to_string(),
+                "Unverified".to_string(),
+            )
+        } else if nla {
+            (
+                "Encrypted · TLS · NLA required".to_string(),
+                "TLS · NLA".to_string(),
+            )
+        } else {
+            (
+                "Encrypted · TLS · certificate verified".to_string(),
+                "TLS".to_string(),
+            )
+        };
+        Self {
+            traffic: Some(traffic),
+            rtt: Some(rtt),
+            host: spec.host.clone(),
+            secure,
+            security_line: if spec.zero_trust {
+                format!("{line} · zero trust")
+            } else {
+                line
+            },
+            security_short: short,
+            quality: spec.speed.label().to_string(),
+            ..Self::default()
+        }
+    }
+
+    /// Recompute the stats chip from the counters (called about once a second).
+    fn sample(&mut self, now: Instant) {
+        let dt = now.duration_since(self.sample_at).as_secs_f64().max(0.001);
+        let (rx, tx) = self.traffic.as_ref().map_or((0, 0), |t| {
+            (t.rx.load(Ordering::Relaxed), t.tx.load(Ordering::Relaxed))
+        });
+        let rtt = self
+            .rtt
+            .as_ref()
+            .map(|r| r.load(Ordering::Relaxed))
+            .filter(|ms| *ms != u32::MAX);
+        self.stats = Some(Stats {
+            down_bps: rx.saturating_sub(self.last.0) as f64 / dt,
+            up_bps: tx.saturating_sub(self.last.1) as f64 / dt,
+            fps: (f64::from(self.frames) / dt).round() as u32,
+            rtt_ms: rtt,
+        });
+        self.last = (rx, tx);
+        self.frames = 0;
+        self.sample_at = now;
+    }
 }
 
 pub struct Options {
@@ -91,6 +195,7 @@ struct Parked {
     failed: bool,
     stage: String,
     stage_at: Instant,
+    live: Live,
 }
 
 pub struct App {
@@ -153,6 +258,16 @@ pub struct App {
     stage_at: Instant,
     first: Option<Spec>,
     close_all_rx: Option<Receiver<bool>>,
+    live: Live,
+    /// File transfer panel (bottom right).
+    files_open: bool,
+    files_scroll: i32,
+    files_hover: PanelHit,
+    card_close_hot: bool,
+    /// Forward local clipboard changes to the remote (menu: Sync clipboard).
+    clip_sync: bool,
+    /// A press closed the menu or hit an overlay card: its release is not for the remote.
+    swallow_release: bool,
 }
 
 impl App {
@@ -177,7 +292,11 @@ impl App {
             capture_keys: first.capture_keys,
             focused: false,
             grab: KeyboardGrab::new(),
-            toolbar: Toolbar::new(String::new()),
+            toolbar: {
+                let mut t = Toolbar::new(String::new());
+                t.load_place(); // where the user last left the full-screen bar
+                t
+            },
             bar_was_visible: false,
             modal: None,
             toast: None,
@@ -209,6 +328,13 @@ impl App {
             stage_at: Instant::now(),
             first: Some(first),
             close_all_rx: None,
+            live: Live::default(),
+            files_open: false,
+            files_scroll: 0,
+            files_hover: PanelHit::None,
+            card_close_hot: false,
+            clip_sync: true,
+            swallow_release: false,
         }
     }
 
@@ -245,12 +371,14 @@ impl App {
         swap(&mut self.failed, &mut p.failed);
         swap(&mut self.stage, &mut p.stage);
         swap(&mut self.stage_at, &mut p.stage_at);
-        // Only the visible tab forwards local clipboard changes to its server.
+        swap(&mut self.live, &mut p.live);
+        self.files_scroll = 0;
+        // Only the visible tab forwards local clipboard changes to its server (if sync is on).
         if let Some(a) = &p.clip_active {
             a.store(false, Ordering::Relaxed);
         }
         if let Some(a) = &self.clip_active {
-            a.store(true, Ordering::Relaxed);
+            a.store(self.clip_sync, Ordering::Relaxed);
         }
     }
 
@@ -310,12 +438,14 @@ impl App {
                     title: self.toolbar.title.clone(),
                     active: true,
                     state: Self::tab_state(self.failed, self.toolbar.paused, self.frame.is_some()),
+                    secure: self.live.secure,
                 });
             } else if let Some(p) = self.parked.iter().find(|p| p.id == *id) {
                 tabs.push(TabInfo {
                     title: p.title.clone(),
                     active: false,
                     state: Self::tab_state(p.failed, p.paused, p.frame.is_some()),
+                    secure: p.live.secure,
                 });
             }
         }
@@ -361,6 +491,7 @@ impl App {
             failed: false,
             stage: String::new(),
             stage_at: Instant::now(),
+            live: Live::new(spec, started.traffic, started.rtt),
         };
         if self.order.is_empty() {
             self.swap_with(&mut p); // p now holds the empty placeholder; dropped
@@ -783,6 +914,9 @@ impl App {
                 ResizeDirection::NorthWest | ResizeDirection::SouthEast => CursorIcon::NwseResize,
                 ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::NeswResize,
             }),
+            _ if self.toolbar.is_dragging() => Some(CursorIcon::Grabbing),
+            // the empty part of the floating bar is its drag handle
+            (BarHit::Bar, None) if !self.docked() => Some(CursorIcon::Grab),
             (BarHit::Bar, None) => Some(CursorIcon::Default),
             (BarHit::None, None) => None,
             (_, None) => Some(CursorIcon::Pointer), // every button is clickable
@@ -814,6 +948,137 @@ impl App {
                 w.set_cursor(self.server_cursor.clone());
             }
         }
+    }
+
+    /// "Send files": pick local files with the desktop's file chooser, then send them like a drop.
+    fn pick_files(&mut self) {
+        if self.clipboard.is_none() {
+            self.show_toast(
+                "File transfer is off for this connection (clipboard redirection disabled)",
+            );
+            return;
+        }
+        let (id, proxy) = (self.cur_id, self.proxy.clone());
+        std::thread::spawn(move || {
+            let tries: [(&str, &[&str]); 2] = [
+                (
+                    "zenity",
+                    &[
+                        "--file-selection",
+                        "--multiple",
+                        "--separator=\n",
+                        "--title=Send files to the remote computer",
+                    ],
+                ),
+                (
+                    "kdialog",
+                    &["--getopenfilename", "--multiple", "--separate-output", "."],
+                ),
+            ];
+            for (prog, args) in tries {
+                match std::process::Command::new(prog).args(args).output() {
+                    Ok(out) => {
+                        let paths: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .map(PathBuf::from)
+                            .filter(|p| p.exists())
+                            .collect();
+                        let _ = proxy.send_event(UserEvent::PickedFiles(id, paths));
+                        return;
+                    }
+                    Err(_) => continue, // not installed: try the next chooser
+                }
+            }
+            let _ = proxy.send_event(UserEvent::Toast(
+                "No file chooser found (install zenity), or drag files onto the window".into(),
+            ));
+        });
+    }
+
+    /// "Download": save the files copied on the remote computer into the Downloads folder.
+    fn pull_files(&mut self) {
+        let Some(clip) = self.clipboard.clone() else {
+            self.show_toast(
+                "File transfer is off for this connection (clipboard redirection disabled)",
+            );
+            return;
+        };
+        let dir = std::process::Command::new("xdg-user-dir")
+            .arg("DOWNLOAD")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads")))
+            .unwrap_or_else(std::env::temp_dir);
+        if clip.save_remote_files(dir.clone()) {
+            self.files_open = true;
+            self.show_toast(format!(
+                "Fetching the files copied on the remote computer into {}",
+                dir.display()
+            ));
+        } else {
+            self.show_toast("The clipboard channel is not ready yet");
+        }
+    }
+
+    /// Where the remote picture starts (below the docked header).
+    fn content_top(&self) -> i32 {
+        self.header_h() as i32
+    }
+
+    fn card_visible(&self) -> bool {
+        self.modal.is_none() && self.live.card_until.is_some_and(|t| t > Instant::now())
+    }
+
+    fn transfers(&self) -> Vec<nexdesk_clipboard::Transfer> {
+        self.clipboard
+            .as_ref()
+            .map(|c| c.transfers().snapshot())
+            .unwrap_or_default()
+    }
+
+    fn panel_geom(&self, n: usize) -> Option<chrome::PanelGeom> {
+        let w = self.window.as_ref()?.inner_size();
+        Some(chrome::panel_geom(
+            w.width as i32,
+            w.height as i32,
+            self.content_top(),
+            n,
+            self.ui_scale(),
+        ))
+    }
+
+    /// Overlay card under the pointer: (on the security card, on its close button, panel part).
+    fn overlay_hit(&self) -> (bool, bool, PanelHit) {
+        if self.modal.is_some() {
+            return (false, false, PanelHit::None);
+        }
+        let (x, y) = self.cursor;
+        let (mut on_card, mut on_close) = (false, false);
+        if self.card_visible() {
+            let (card, close) =
+                chrome::security_geom(self.win_w(), self.content_top(), self.ui_scale());
+            on_card = card.contains(x, y);
+            on_close = close.contains(x, y);
+        }
+        let panel = if self.files_open {
+            self.panel_geom(self.transfers().len())
+                .map_or(PanelHit::None, |g| chrome::panel_hit(&g, x, y))
+        } else {
+            PanelHit::None
+        };
+        (on_card, on_close, panel)
+    }
+
+    fn win_w(&self) -> i32 {
+        self.window
+            .as_ref()
+            .map(|w| w.inner_size().width as i32)
+            .unwrap_or(0)
     }
 
     fn bar_hit(&self) -> BarHit {
@@ -926,7 +1191,39 @@ impl App {
     }
 
     fn bar_action(&mut self, hit: BarHit, el: &ActiveEventLoop) {
+        if !matches!(hit, BarHit::Menu | BarHit::MenuBody | BarHit::Bar) {
+            self.toolbar.menu_open = false;
+        }
         match hit {
+            BarHit::Menu => self.toolbar.menu_open = !self.toolbar.menu_open,
+            BarHit::Files => {
+                self.files_open = !self.files_open;
+                self.files_scroll = 0;
+            }
+            BarHit::Fullscreen => {
+                self.toolbar.hide_now();
+                self.toggle_fullscreen();
+            }
+            BarHit::End => {
+                self.close_session(el);
+                return;
+            }
+            BarHit::Send => self.pick_files(),
+            BarHit::Pull => self.pull_files(),
+            BarHit::Clipboard => {
+                self.clip_sync = !self.clip_sync;
+                if let Some(a) = &self.clip_active {
+                    a.store(self.clip_sync, Ordering::Relaxed);
+                }
+                self.show_toast(if self.clip_sync {
+                    "Clipboard sync on: copying here pastes on the remote"
+                } else {
+                    "Clipboard sync off: local copies stay on this computer"
+                });
+            }
+            BarHit::Security => {
+                self.live.card_until = Some(Instant::now() + Duration::from_secs(30));
+            }
             BarHit::Pin => {
                 self.toolbar.pinned = !self.toolbar.pinned;
                 self.toolbar.touch();
@@ -972,6 +1269,34 @@ impl App {
     }
 
     fn draw(&mut self) {
+        if let Some(w) = &self.window {
+            self.toolbar.win_h = w.inner_size().height as i32;
+        }
+        self.toolbar.stats = self.live.stats;
+        self.toolbar.quality = self.live.quality.clone();
+        self.toolbar.security = self.live.security_short.clone();
+        self.toolbar.clip_on = self.clip_sync && self.clipboard.is_some();
+        self.toolbar.files_open = self.files_open;
+        let transfers = if self.files_open {
+            self.transfers()
+        } else {
+            Vec::new()
+        };
+        let panel = if self.files_open {
+            self.panel_geom(transfers.len())
+        } else {
+            None
+        };
+        let (files_scroll, files_hover) = (self.files_scroll, self.files_hover);
+        let card = self.card_visible().then(|| {
+            (
+                self.toolbar.title.clone(),
+                self.live.host.clone(),
+                self.live.security_line.clone(),
+                self.live.secure,
+            )
+        });
+        let (card_close_hot, content_top) = (self.card_close_hot, self.content_top());
         let u = self.ui_scale();
         let hover = self.bar_hit();
         let modal_hover = self.modal_hit();
@@ -1054,6 +1379,24 @@ impl App {
                         / i64::from(my)) as i32;
                     c.rrect(aw - 6 * u, hb + y, 4 * u, thumb, 2 * u, ui::DIM);
                 }
+            }
+            if let Some((title, host, line, secure)) = &card {
+                chrome::draw_security(
+                    &mut c,
+                    &chrome::SecurityCard {
+                        title,
+                        host,
+                        line,
+                        secure: *secure,
+                    },
+                    size.width as i32,
+                    content_top,
+                    u,
+                    card_close_hot,
+                );
+            }
+            if let Some(g) = &panel {
+                chrome::draw_panel(&mut c, g, &transfers, files_scroll, files_hover, u);
             }
             if show_bar {
                 self.toolbar.draw(&mut c, u, hover);
@@ -1185,7 +1528,9 @@ impl App {
                 width,
                 height,
             } => {
+                self.live.frames += 1;
                 if !self.connected_logged {
+                    self.live.card_until = Some(Instant::now() + Duration::from_secs(8));
                     self.connected_logged = true;
                     nexdesk_core::logs::connection(
                         nexdesk_core::logs::Level::Info,
@@ -1356,6 +1701,15 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Toast(t) => self.show_toast(t),
+            UserEvent::PickedFiles(id, paths) => {
+                if id == self.cur_id && !paths.is_empty() {
+                    // Same path as a drop on the window: offer, then paste on the remote.
+                    self.drop_batch.extend(paths);
+                    self.drop_deadline = Some(Instant::now());
+                    self.files_open = true;
+                    self.redraw();
+                }
+            }
             UserEvent::NewSession { spec, ack, end } => {
                 let r = self.add_session(&spec, Some(end));
                 if let Ok(id) = &r {
@@ -1422,11 +1776,12 @@ impl ApplicationHandler<UserEvent> for App {
                 self.draw()
             }
             WindowEvent::Resized(size) => {
+                self.toolbar.win_h = size.height as i32;
                 self.sync_grab(); // leaving/entering full screen via the window manager
                 if self.dynamic_resize && size.width > 0 && size.height > 0 {
                     let w = (size.width.min(8192) & !1) as u16; // width must be even
                     let h = size.height.saturating_sub(self.header_h() as u32).min(8192) as u16;
-                    self.pending_resize = Some((Instant::now() + Duration::from_millis(400), w, h));
+                    self.pending_resize = Some((Instant::now() + Duration::from_millis(150), w, h));
                 }
                 if let Some(w) = &self.window {
                     w.request_redraw();
@@ -1474,15 +1829,35 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
+                // Dragging the full-screen bar: it follows the pointer and swallows the movement.
+                if self
+                    .toolbar
+                    .drag_to(self.win_w(), self.ui_scale(), position.x, position.y)
+                {
+                    self.toolbar.touch();
+                    self.update_cursor();
+                    self.redraw();
+                    return;
+                }
                 self.update_cursor();
                 if self.modal.is_some() {
                     self.redraw();
                     return;
                 }
+                // Security card and transfer panel are ours: hover them, never send the pointer through.
+                let (on_card, on_close, panel) = self.overlay_hit();
+                if (on_close, panel) != (self.card_close_hot, self.files_hover) {
+                    self.card_close_hot = on_close;
+                    self.files_hover = panel;
+                    self.redraw();
+                }
+                if (on_card || panel != PanelHit::None) && self.bar_hit() == BarHit::None {
+                    return;
+                }
                 if self.is_fullscreen() {
-                    let u = f64::from(self.ui_scale());
-                    if position.y <= 1.0 * u {
-                        self.toolbar.touch(); // pushing the pointer to the top edge reveals the bar
+                    if self.toolbar.at_reveal_edge(position.y, self.ui_scale()) {
+                        // pushing the pointer to the bar's edge (top or bottom) reveals it
+                        self.toolbar.touch();
                         self.redraw();
                     }
                     if self.bar_hit() != BarHit::None {
@@ -1523,6 +1898,55 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
+                if state == ElementState::Released && self.swallow_release {
+                    self.swallow_release = false;
+                    return;
+                }
+                // A click outside the open menu closes it (and goes nowhere else).
+                if state == ElementState::Pressed
+                    && self.toolbar.menu_open
+                    && self.bar_hit() == BarHit::None
+                {
+                    self.toolbar.menu_open = false;
+                    self.swallow_release = true;
+                    self.redraw();
+                    return;
+                }
+                let (on_card, on_close, panel) = self.overlay_hit();
+                if (on_card || panel != PanelHit::None) && self.bar_hit() == BarHit::None {
+                    if state == ElementState::Released && button == MouseButton::Left {
+                        if on_close {
+                            self.live.card_until = None;
+                        }
+                        match panel {
+                            PanelHit::Close => self.files_open = false,
+                            PanelHit::Send => self.pick_files(),
+                            PanelHit::Pull => self.pull_files(),
+                            PanelHit::Clear => {
+                                if let Some(c) = &self.clipboard {
+                                    c.transfers().clear_finished();
+                                }
+                                self.files_scroll = 0;
+                            }
+                            PanelHit::Body | PanelHit::None => {}
+                        }
+                        self.redraw();
+                    }
+                    return;
+                }
+                if button == MouseButton::Left && state == ElementState::Released {
+                    if self.toolbar.end_drag(self.win_w(), self.ui_scale()) {
+                        self.toolbar.save_place();
+                        self.toolbar.touch();
+                        self.show_toast(format!(
+                            "Toolbar moved to the {}",
+                            self.toolbar.place_name()
+                        ));
+                        self.update_cursor();
+                        self.redraw();
+                        return;
+                    }
+                }
                 if state == ElementState::Pressed && button == MouseButton::Left {
                     if let (Some(dir), Some(w)) = (self.resize_edge(), self.window.as_ref()) {
                         let _ = w.drag_resize_window(dir);
@@ -1542,6 +1966,17 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
                 if hit != BarHit::None {
+                    if state == ElementState::Pressed
+                        && button == MouseButton::Left
+                        && hit == BarHit::Bar
+                        && !self.docked()
+                    {
+                        // empty part of the full-screen bar: start dragging it
+                        let (x, y) = self.cursor;
+                        self.toolbar.begin_drag(self.win_w(), self.ui_scale(), x, y);
+                        self.toolbar.touch();
+                        return;
+                    }
                     if state == ElementState::Pressed
                         && button == MouseButton::Left
                         && hit == BarHit::Bar
@@ -1585,7 +2020,25 @@ impl ApplicationHandler<UserEvent> for App {
                 self.send_ops([op]);
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.modal.is_some() || self.bar_hit() != BarHit::None || self.toolbar.paused {
+                let (on_card, _, panel) = self.overlay_hit();
+                if panel != PanelHit::None {
+                    let lines = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y * 40.0,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                    };
+                    let n = self.transfers().len();
+                    if let Some(g) = self.panel_geom(n) {
+                        let max = (chrome::content_h(n, self.ui_scale()) - g.list.h).max(0);
+                        self.files_scroll = (self.files_scroll - lines as i32).clamp(0, max);
+                        self.redraw();
+                    }
+                    return;
+                }
+                if on_card
+                    || self.modal.is_some()
+                    || self.bar_hit() != BarHit::None
+                    || self.toolbar.paused
+                {
                     return;
                 }
                 let (dx, dy) = match delta {
@@ -1689,6 +2142,45 @@ impl ApplicationHandler<UserEvent> for App {
             self.toast = None;
             self.redraw();
         }
+        // Live stats for the bar, about once a second while it is on screen.
+        let stats_due = self.live.sample_at + Duration::from_secs(1);
+        if now >= stats_due {
+            self.live.sample(now);
+            if self.bar_visible() {
+                self.redraw();
+            }
+        }
+        // Security card expiry.
+        if self.live.card_until.is_some_and(|t| now >= t) {
+            self.live.card_until = None;
+            self.redraw();
+        }
+        // File transfers: messages from the engine, auto-open on a new transfer, progress ticks.
+        let mut transfer_tick = None;
+        if let Some(clip) = self.clipboard.clone() {
+            if let Some(msg) = clip.transfers().take_notice() {
+                self.show_toast(msg);
+            }
+            let list = clip.transfers().snapshot();
+            if let Some(newest) = list.first() {
+                if newest.id > self.live.seen_transfer {
+                    self.live.seen_transfer = newest.id;
+                    if newest.state == nexdesk_clipboard::TransferState::Running && !self.files_open
+                    {
+                        self.files_open = true;
+                        self.redraw();
+                    }
+                }
+            }
+            if self.files_open
+                && list
+                    .iter()
+                    .any(|t| t.state == nexdesk_clipboard::TransferState::Running)
+            {
+                transfer_tick = Some(now + Duration::from_millis(250));
+                self.redraw();
+            }
+        }
         // Repaint when the connection bar appears/disappears (auto-hide timer expiry).
         let bar_now = self.bar_visible();
         if bar_now != self.bar_was_visible {
@@ -1703,6 +2195,9 @@ impl ApplicationHandler<UserEvent> for App {
             self.toast.as_ref().map(|t| t.until),
             self.toolbar.hide_deadline(),
             self.pan_tick,
+            self.bar_visible().then_some(stats_due),
+            self.live.card_until,
+            transfer_tick,
         ];
         match deadlines.into_iter().flatten().min() {
             Some(d) => {

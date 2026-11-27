@@ -88,6 +88,13 @@ pub struct Profile {
     pub pre_command: String,
     /// Program run after the session ends.
     pub post_command: String,
+    /// Resize the remote desktop to follow the window (mstsc: `dynamic resolution:i:1`).
+    pub dynamic_resize: bool,
+    /// Refuse servers that do not support Network Level Authentication (NLA / CredSSP).
+    pub require_nla: bool,
+    /// Zero-trust connection: implies `require_nla`, and the engine never builds the
+    /// clipboard backend, so no clipboard text, images or files cross in either direction.
+    pub zero_trust: bool,
 }
 
 impl Profile {
@@ -113,6 +120,9 @@ impl Default for Profile {
             speed: Speed::Balanced,
             pre_command: String::new(),
             post_command: String::new(),
+            dynamic_resize: false,
+            require_nla: false,
+            zero_trust: false,
         }
     }
 }
@@ -139,6 +149,10 @@ impl Profile {
             // Never taken from a file that may come from somebody else; see `from_rdp_trusted`.
             pre_command: String::new(),
             post_command: String::new(),
+            dynamic_resize: f.get_int("dynamic resolution") == Some(1),
+            // These only make a connection stricter, so reading them from any file is safe.
+            require_nla: f.get_int("nexdesk require nla") == Some(1),
+            zero_trust: f.get_int("nexdesk zero trust") == Some(1),
         }
     }
 
@@ -168,6 +182,19 @@ impl Profile {
             "screen mode id:i:{}\r\n",
             if self.fullscreen { 2 } else { 1 }
         ));
+        if self.dynamic_resize {
+            s.push_str("dynamic resolution:i:1\r\n");
+        }
+        if self.require_nla || self.zero_trust {
+            // mstsc's own key, so the requirement also holds when the file is opened elsewhere.
+            s.push_str("enablecredsspsupport:i:1\r\n");
+        }
+        if self.require_nla {
+            s.push_str("nexdesk require nla:i:1\r\n");
+        }
+        if self.zero_trust {
+            s.push_str("nexdesk zero trust:i:1\r\n");
+        }
         if !self.pre_command.trim().is_empty() {
             s.push_str(&format!(
                 "nexdesk pre command:s:{}\r\n",
@@ -306,6 +333,9 @@ mod tests {
             speed: Speed::Slow,
             pre_command: "nmcli con up \"Work VPN\"".into(),
             post_command: "nmcli con down id Work".into(),
+            dynamic_resize: true,
+            require_nla: true,
+            zero_trust: true,
         }
     }
 
@@ -337,6 +367,24 @@ mod tests {
         let p = sample();
         let back = Profile::from_rdp_trusted("Jump Server", &RdpFile::parse(&p.to_rdp_text()));
         assert_eq!(p, back);
+    }
+
+    #[test]
+    fn security_flags_survive_import_and_default_off() {
+        // Stricter flags are honoured even from a file somebody else wrote.
+        let text = sample().to_rdp_text();
+        assert!(text.contains("enablecredsspsupport:i:1"));
+        let imported = Profile::from_rdp("x", &RdpFile::parse(&text));
+        assert!(imported.require_nla && imported.zero_trust && imported.dynamic_resize);
+        // A plain mstsc file turns none of them on.
+        let plain = Profile::from_rdp("y", &RdpFile::parse("full address:s:h\r\nusername:s:u\r\n"));
+        assert!(!plain.require_nla && !plain.zero_trust && !plain.dynamic_resize);
+        let off = Profile {
+            require_nla: false,
+            zero_trust: false,
+            ..sample()
+        };
+        assert!(!off.to_rdp_text().contains("enablecredsspsupport"));
     }
 
     #[test]

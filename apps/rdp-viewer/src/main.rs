@@ -1,7 +1,9 @@
 //! nexdesk: a Rust RDP desktop client (winit + softbuffer) built on IronRDP.
 mod app;
+mod chrome;
 mod diag;
 mod grab;
+mod icons;
 mod ipc;
 mod keymap;
 mod session;
@@ -31,10 +33,12 @@ OPTIONS:
   -d, --domain <DOMAIN>  domain
   --width <N>            desktop width  (default 1920)
   --height <N>           desktop height (default 1080)
-  --dynamic-resize       (experimental) resize the remote desktop with the window
+  --dynamic-resize       resize the remote desktop with the window
   --fullscreen           start full screen
   --no-key-capture       do not send Super/Alt+Tab to the remote while full screen
   --no-clipboard         disable clipboard redirection (text, images, files)
+  --require-nla          refuse servers without Network Level Authentication (CredSSP)
+  --zero-trust           no clipboard or file transfer in either direction; implies --require-nla
   --no-drop-paste        after dropping files on the window, do not press Ctrl+V on the remote
   --tls <MODE>           server certificate checking: ask (default) | accept-new | strict | insecure
   --forget-host          delete the pinned certificate for this host, then continue
@@ -71,6 +75,8 @@ struct Args {
     speed: Option<nexdesk_core::profiles::Speed>,
     native_frame: bool,
     new_window: bool,
+    require_nla: bool,
+    zero_trust: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,6 +107,8 @@ fn parse_args() -> Result<Option<Args>> {
         speed: None,
         native_frame: false,
         new_window: false,
+        require_nla: false,
+        zero_trust: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -122,6 +130,8 @@ fn parse_args() -> Result<Option<Args>> {
             "--no-clipboard" => a.clipboard = false,
             "--no-drop-paste" => a.drop_paste = false,
             "--forget-host" => a.forget_host = true,
+            "--require-nla" => a.require_nla = true,
+            "--zero-trust" => a.zero_trust = true,
             "--perf" => {
                 let v = val("--perf")?;
                 a.speed =
@@ -201,6 +211,8 @@ fn main() -> Result<()> {
         Some(v) => Speed::parse(v).unwrap_or_default(),
         None => Speed::Balanced,
     });
+    // Stricter settings from the .rdp file always apply; a file can never loosen them.
+    let zero_trust = args.zero_trust || file.get_int("nexdesk zero trust") == Some(1);
     let spec = ipc::Spec {
         host: host.clone(),
         user,
@@ -208,14 +220,18 @@ fn main() -> Result<()> {
         password,
         width,
         height,
-        dynamic_resize: args.dynamic_resize,
+        dynamic_resize: args.dynamic_resize || file.get_int("dynamic resolution") == Some(1),
         fullscreen: args.fullscreen || file.get_int("screen mode id") == Some(2),
         capture_keys: args.capture_keys,
-        clipboard: args.clipboard,
+        clipboard: args.clipboard && !zero_trust,
         drop_paste: args.drop_paste,
         tls: args.tls,
         speed,
         forget_host: args.forget_host,
+        require_nla: args.require_nla
+            || zero_trust
+            || file.get_int("nexdesk require nla") == Some(1),
+        zero_trust,
         profile: std::env::var("NEXDESK_PROFILE")
             .ok()
             .filter(|p| !p.trim().is_empty())
