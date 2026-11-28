@@ -15,5 +15,6 @@ pub mod rdpfile;
 pub mod scale;
 pub mod screenlock;
 pub mod settings;
+pub mod sshtunnel;
 pub mod totp;
 pub mod vault;

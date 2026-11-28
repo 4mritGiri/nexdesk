@@ -53,6 +53,8 @@ pub enum UserEvent {
     FocusProfile(String, Sender<bool>),
     /// Time for the next reconnect attempt of session `id` (after a dropped connection).
     Reconnect(u64),
+    /// Session `id` could not start outside the protocol engine (e.g. its SSH tunnel failed).
+    SessionError(u64, String),
 }
 
 /// Per-session live data for the bar, the security card and the transfer panel.
@@ -208,6 +210,7 @@ struct Parked {
     live: Live,
     spec: Option<Arc<Spec>>,
     retry: u32,
+    max_fps: u8,
 }
 
 pub struct App {
@@ -286,6 +289,11 @@ pub struct App {
     spec: Option<Arc<Spec>>,
     /// Reconnect attempt in progress (0 = none).
     retry: u32,
+    /// Frame-rate limit of the visible session (0 = none).
+    max_fps: u8,
+    /// Last time a new remote picture was drawn, and when the next one is due (FPS limit).
+    last_present: Instant,
+    present_due: Option<Instant>,
 }
 
 impl App {
@@ -356,6 +364,9 @@ impl App {
             publish_at: Instant::now(),
             spec: None,
             retry: 0,
+            max_fps: 0,
+            last_present: Instant::now(),
+            present_due: None,
         }
     }
 
@@ -395,6 +406,8 @@ impl App {
         swap(&mut self.live, &mut p.live);
         swap(&mut self.spec, &mut p.spec);
         swap(&mut self.retry, &mut p.retry);
+        swap(&mut self.max_fps, &mut p.max_fps);
+        self.present_due = None;
         self.files_scroll = 0;
         // Only the visible tab forwards local clipboard changes to its server (if sync is on).
         if let Some(a) = &p.clip_active {
@@ -517,6 +530,7 @@ impl App {
             live: Live::new(spec, started.traffic, started.rtt),
             spec: Some(Arc::new(spec.clone())),
             retry: 0,
+            max_fps: spec.max_fps,
         };
         if self.order.is_empty() {
             self.swap_with(&mut p); // p now holds the empty placeholder; dropped
@@ -1228,6 +1242,24 @@ impl App {
         }
     }
 
+    /// A new remote picture arrived: draw it now, or once the frame-rate limit allows.
+    fn present_frame(&mut self) {
+        if self.max_fps == 0 || self.bg {
+            self.redraw();
+            return;
+        }
+        let gap = Duration::from_secs_f64(1.0 / f64::from(self.max_fps));
+        let now = Instant::now();
+        if now >= self.last_present + gap {
+            self.last_present = now;
+            self.present_due = None;
+            self.live.frames += 1;
+            self.redraw();
+        } else if self.present_due.is_none() {
+            self.present_due = Some(self.last_present + gap);
+        }
+    }
+
     /// The visible session's connection dropped with `msg`. If it had been connected (or is
     /// already being reconnected) and the cause is not a rejected sign-in, try again after a
     /// growing pause instead of showing the error. Returns false when giving up.
@@ -1755,7 +1787,9 @@ impl App {
                 width,
                 height,
             } => {
-                self.live.frames += 1;
+                if self.max_fps == 0 {
+                    self.live.frames += 1; // with a limit, drawn pictures are counted instead
+                }
                 if self.retry > 0 {
                     self.retry = 0;
                     nexdesk_core::logs::connection(
@@ -1796,7 +1830,7 @@ impl App {
                     w: u32::from(width.get()),
                     h: u32::from(height.get()),
                 });
-                self.redraw();
+                self.present_frame();
             }
             RdpOutputEvent::Stage(name) => {
                 self.stage = name.to_string();
@@ -1985,6 +2019,22 @@ impl ApplicationHandler<UserEvent> for App {
                 let _ = ack.send(r);
             }
             UserEvent::CloseSession(id) => self.close_tab(el, id),
+            UserEvent::SessionError(id, msg) => {
+                self.with_session(el, id, |s, el| {
+                    nexdesk_core::logs::connection(
+                        nexdesk_core::logs::Level::Error,
+                        "Failed",
+                        &s.log_profile,
+                        &s.toolbar.title,
+                        &s.log_user,
+                        &msg,
+                    );
+                    if !s.schedule_reconnect(&msg) {
+                        s.failure = Some(msg.clone());
+                        s.show_error(el, "Connection failed", &msg);
+                    }
+                });
+            }
             UserEvent::Reconnect(id) => {
                 self.with_session(el, id, |s, el| s.reconnect_now(el));
             }
@@ -2498,7 +2548,16 @@ impl ApplicationHandler<UserEvent> for App {
             self.redraw();
         }
 
+        // Frame-rate limit: the newest picture held back is drawn now.
+        if self.present_due.is_some_and(|d| now >= d) {
+            self.present_due = None;
+            self.last_present = now;
+            self.live.frames += 1;
+            self.redraw();
+        }
+
         let deadlines = [
+            self.present_due,
             self.pending_resize.map(|(d, _, _)| d),
             self.drop_deadline,
             self.paste_at,

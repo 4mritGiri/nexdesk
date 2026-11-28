@@ -487,8 +487,15 @@ async fn connect_direct(
     cliprdr_factory: CliprdrFactoryRef<'_>,
     stages: &mpsc::Sender<RdpOutputEvent>,
 ) -> ConnectorResult<(ConnectionResult, UpgradedFramed)> {
-    let dest = config.destination.to_string();
-    let _ = stages.try_send(RdpOutputEvent::Stage("Reaching the computer"));
+    // NexDesk patch: an SSH tunnel's local end replaces the address, not the server's name.
+    let dest = config
+        .connect_via
+        .map_or_else(|| config.destination.to_string(), |a| a.to_string());
+    let _ = stages.try_send(RdpOutputEvent::Stage(if config.connect_via.is_some() {
+        "Reaching the computer through the SSH tunnel"
+    } else {
+        "Reaching the computer"
+    }));
     // NexDesk patch: without a limit, a host that silently drops packets (asleep, wrong IP, firewall)
     // leaves the session on "Connecting..." for the operating system's TCP timeout (minutes).
     let stream = tokio::time::timeout(TCP_CONNECT_TIMEOUT, TcpStream::connect(&dest))

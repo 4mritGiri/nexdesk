@@ -257,6 +257,12 @@ pub struct Editor {
     require_nla: bool,
     zero_trust: bool,
     speed: Speed,
+    /// Bits per pixel (0 = by quality preset).
+    color_depth: u8,
+    /// Frame-rate limit (0 = none).
+    max_fps: u8,
+    /// SSH jump host `[user@]host[:port]`.
+    ssh: Entity<TextInput>,
     open_dropdown: Option<&'static str>,
     advanced: bool,
     /// Address book the connection is filed under (`None` = no group).

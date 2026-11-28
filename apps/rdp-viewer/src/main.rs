@@ -9,6 +9,7 @@ mod keymap;
 mod session;
 mod shot;
 mod tls;
+mod tunnel;
 mod ui;
 
 use std::path::PathBuf;
@@ -39,6 +40,9 @@ OPTIONS:
   --no-clipboard         disable clipboard redirection (text, images, files)
   --require-nla          refuse servers without Network Level Authentication (CredSSP)
   --zero-trust           no clipboard or file transfer in either direction; implies --require-nla
+  --color-depth BITS     16, 24 or 32 (default: from --perf)
+  --max-fps N            draw at most N frames a second (default: no limit)
+  --ssh-tunnel JUMP      reach the server through SSH: [user@]host[:port] (keys/agent only)
   --no-drop-paste        after dropping files on the window, do not press Ctrl+V on the remote
   --tls <MODE>           server certificate checking: ask (default) | accept-new | strict | insecure
   --forget-host          delete the pinned certificate for this host, then continue
@@ -77,6 +81,9 @@ struct Args {
     new_window: bool,
     require_nla: bool,
     zero_trust: bool,
+    color_depth: Option<u8>,
+    max_fps: u8,
+    ssh_tunnel: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +116,9 @@ fn parse_args() -> Result<Option<Args>> {
         new_window: false,
         require_nla: false,
         zero_trust: false,
+        color_depth: None,
+        max_fps: 0,
+        ssh_tunnel: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -132,6 +142,20 @@ fn parse_args() -> Result<Option<Args>> {
             "--forget-host" => a.forget_host = true,
             "--require-nla" => a.require_nla = true,
             "--zero-trust" => a.zero_trust = true,
+            "--color-depth" => {
+                let v: u8 = val("--color-depth")?.parse().context("--color-depth")?;
+                if !nexdesk_core::profiles::COLOR_DEPTHS.contains(&v) {
+                    bail!("--color-depth: use 16, 24 or 32");
+                }
+                a.color_depth = Some(v);
+            }
+            "--max-fps" => a.max_fps = val("--max-fps")?.parse().context("--max-fps")?,
+            "--ssh-tunnel" => {
+                let v = val("--ssh-tunnel")?;
+                nexdesk_core::sshtunnel::parse(&v)
+                    .map_err(|e| anyhow::anyhow!("--ssh-tunnel: {e}"))?;
+                a.ssh_tunnel = Some(v);
+            }
             "--perf" => {
                 let v = val("--perf")?;
                 a.speed =
@@ -232,6 +256,15 @@ fn main() -> Result<()> {
             || zero_trust
             || file.get_int("nexdesk require nla") == Some(1),
         zero_trust,
+        color_depth: args.color_depth.unwrap_or_else(|| {
+            file.get_int("session bpp")
+                .and_then(|v| u8::try_from(v).ok())
+                .filter(|v| nexdesk_core::profiles::COLOR_DEPTHS.contains(v))
+                .unwrap_or(0)
+        }),
+        max_fps: args.max_fps,
+        // only from the command line (the manager), never from an .rdp file
+        ssh_tunnel: args.ssh_tunnel.clone().unwrap_or_default(),
         profile: std::env::var("NEXDESK_PROFILE")
             .ok()
             .filter(|p| !p.trim().is_empty())

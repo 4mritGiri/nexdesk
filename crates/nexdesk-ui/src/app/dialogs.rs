@@ -330,6 +330,43 @@ pub(super) fn editor_dialog(
         })
         .collect();
 
+    let depth_label = |d: u8| match d {
+        0 => "By quality preset".to_string(),
+        16 => "16-bit (fastest)".to_string(),
+        24 => "24-bit".to_string(),
+        _ => "32-bit (best)".to_string(),
+    };
+    let depth_options: Vec<gpui::AnyElement> = std::iter::once(0u8)
+        .chain(nexdesk_core::profiles::COLOR_DEPTHS)
+        .map(|d| {
+            form_select_option(
+                format!("depth-{d}"),
+                depth_label(d),
+                ed.color_depth == d,
+                Box::new(cx.listener(move |this, _e, _w, cx| {
+                    this.set_editor_number("depth", d, cx);
+                })),
+            )
+        })
+        .collect();
+    let fps_label = |f: u8| match f {
+        0 => "No limit".to_string(),
+        f => format!("{f} FPS"),
+    };
+    let fps_options: Vec<gpui::AnyElement> = std::iter::once(0u8)
+        .chain(nexdesk_core::profiles::FPS_CAPS)
+        .map(|f| {
+            form_select_option(
+                format!("fps-{f}"),
+                fps_label(f),
+                ed.max_fps == f,
+                Box::new(cx.listener(move |this, _e, _w, cx| {
+                    this.set_editor_number("fps", f, cx);
+                })),
+            )
+        })
+        .collect();
+
     let mut group_options: Vec<gpui::AnyElement> = vec![form_select_option(
         "group-none",
         "No group",
@@ -556,6 +593,51 @@ pub(super) fn editor_dialog(
                                 "move-vertical",
                                 ed.height.clone(),
                             )),
+                    )
+                    .child(
+                        form_row()
+                            .child(form_icon_select(
+                                "ed-depth",
+                                "palette",
+                                violet,
+                                "Colour depth",
+                                "Fewer colours send less data. Leave it to the quality preset \
+                                 unless the picture is too slow or too coarse.",
+                                depth_label(ed.color_depth),
+                                ed.open_dropdown == Some("depth"),
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_dropdown("depth", cx);
+                                })),
+                                depth_options,
+                            ))
+                            .child(form_icon_select(
+                                "ed-fps",
+                                "zap",
+                                accent(),
+                                "Frame rate limit",
+                                "Draw at most this many pictures a second. Lower saves CPU \
+                                 and battery; the server still sends what changes.",
+                                fps_label(ed.max_fps),
+                                ed.open_dropdown == Some("fps"),
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_dropdown("fps", cx);
+                                })),
+                                fps_options,
+                            )),
+                    )
+                    .child(
+                        form_row().child(form_icon_field(
+                            "ed-ssh",
+                            "terminal",
+                            ok(),
+                            "SSH jump host",
+                            Some("(optional)"),
+                            "Reach the computer through an SSH server: [user@]host[:port]. \
+                             Uses your SSH keys or agent; run ssh to that host once in a \
+                             terminal first so its key is known.",
+                            "terminal",
+                            ed.ssh.clone(),
+                        )),
                     )
                     .child(
                         form_row()

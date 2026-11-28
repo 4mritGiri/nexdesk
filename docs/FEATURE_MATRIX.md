@@ -44,7 +44,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 | Send Ctrl+Alt+Del / Win+L | Easy | **Done (Win+L unverified)** | Ctrl+Alt+Del: toolbar button + Ctrl+Alt+End. Win+L: ⋯ menu → Lock remote computer |
 | Pause session / lock local input | Easy | **Done** | toolbar pause: frozen picture, input blocked |
 | Text-priority vs media-priority profile | Medium | **Partly done**: speed presets exist; sharpness-vs-fps trade-off is **Planned P2** | RDP perf flags (font smoothing, wallpaper, animations), colour depth 16/32, bitmap codec choice. Real "H.264 media mode" depends on RDPEGFX, see below |
-| Colour depth / FPS slider | Medium | **Partly done**: 16-bit via Slow preset; slider and FPS cap **Planned P2** | colour depth is negotiated at connect; FPS cap = client-side present throttle |
+| Colour depth / FPS slider | Medium | **Done (unverified against a server)** | editor → Advanced: colour depth by preset / 16 / 24 / 32 (`session bpp`), frame-rate limit none / 15 / 30 / 60 (client-side draw throttle; the stats chip counts drawn frames) |
 | Multi-monitor (span or switchable tabs) | Hard | **Planned P3** | DisplayControl multi-monitor layout + one window per monitor |
 | H.264 / H.265 (RDPEGFX) | Hard | **Blocked** | depends on IronRDP graphics-pipeline support; track upstream |
 | HiDPI / wgpu renderer | Hard | **Planned P3** | replace softbuffer path, keep software fallback |
@@ -91,7 +91,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 | Feature | Feasibility | Status | How |
 |---|---|---|---|
 | Pre/post-connection command | Easy | **Done** (shell mode not offered) | per-profile; run via argv (no shell) unless the user opts into shell mode; timeout; show output on failure. Treat profile files as untrusted: require confirm when imported |
-| SSH tunnel / jump host | Medium | **Planned P2** | spawn `ssh -L` or embed `russh`; connect to the local port; certificate name still checked against the real host |
+| SSH tunnel / jump host | Medium | **Done (unverified end to end)** | editor → Advanced → SSH jump host `[user@]host[:port]`: the session window runs `ssh -N -L 127.0.0.1:<free port>:server:port` (BatchMode: keys or agent, known host keys), connects through it via the `connect_via` patch, and stops ssh with the session (also if the window dies). Certificate name and pinning use the real server. Only read from NexDesk's own store, never from imported `.rdp` files; option-like values are refused (`sshtunnel.rs`) |
 | Groups, search, quick connect, tabs | Medium | **Planned P2** | folder tree in sidebar, inline connect/edit icons on hover |
 | Auto-reconnect | Medium | **Done (unverified)** | after a drop of a session that was connected: up to 6 attempts (2, 4, 8, 15, 30, 30 s) with the same settings and password, shown on the tab; never retried after a rejected sign-in, a certificate problem or a session taken over by another user |
 | Persistent layout / per-workspace window geometry | Easy | **Planned P2** | store in profile |

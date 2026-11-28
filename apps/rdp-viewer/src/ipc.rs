@@ -33,6 +33,12 @@ pub struct Spec {
     pub zero_trust: bool,
     /// Name shown on the tab and in the activity log.
     pub profile: String,
+    /// Bits per pixel (0 = from the quality preset).
+    pub color_depth: u8,
+    /// Highest frame rate drawn (0 = no limit).
+    pub max_fps: u8,
+    /// SSH jump host `[user@]host[:port]` (empty = direct).
+    pub ssh_tunnel: String,
 }
 
 fn esc(s: &str) -> String {
@@ -83,6 +89,9 @@ impl Spec {
         put("require_nla", b(self.require_nla));
         put("zero_trust", b(self.zero_trust));
         put("profile", &self.profile);
+        put("color_depth", &self.color_depth.to_string());
+        put("max_fps", &self.max_fps.to_string());
+        put("ssh_tunnel", &self.ssh_tunnel);
         s.push_str(".\n");
         s
     }
@@ -128,6 +137,15 @@ impl Spec {
                     require_nla: flag("require_nla"),
                     zero_trust: flag("zero_trust"),
                     profile: get("profile"),
+                    color_depth: get("color_depth")
+                        .parse()
+                        .ok()
+                        .filter(|d| nexdesk_core::profiles::COLOR_DEPTHS.contains(d))
+                        .unwrap_or(0),
+                    max_fps: get("max_fps").parse().unwrap_or(0),
+                    ssh_tunnel: Some(get("ssh_tunnel"))
+                        .filter(|t| nexdesk_core::sshtunnel::parse(t).is_ok())
+                        .unwrap_or_default(),
                 });
             }
             if let Some((k, v)) = line.split_once('=') {
@@ -388,6 +406,9 @@ mod tests {
             forget_host: false,
             require_nla: true,
             zero_trust: true,
+            color_depth: 16,
+            max_fps: 30,
+            ssh_tunnel: "gw".into(),
             profile: "My PC".into(),
         };
         let text = s.encode();
@@ -399,6 +420,14 @@ mod tests {
         assert!(back.domain.is_none());
         assert!(back.dynamic_resize && !back.fullscreen);
         assert!(back.require_nla && back.zero_trust);
+        assert_eq!((back.color_depth, back.max_fps), (16, 30));
+        assert_eq!(back.ssh_tunnel, "gw");
+        // a jump host that could be read as an ssh option is dropped
+        let bad = text.replace("ssh_tunnel=gw", "ssh_tunnel=-oProxyCommand=sh");
+        assert!(Spec::read(&mut bad.as_bytes())
+            .unwrap()
+            .ssh_tunnel
+            .is_empty());
     }
 
     #[test]

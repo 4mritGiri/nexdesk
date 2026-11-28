@@ -52,6 +52,7 @@ impl NexDeskApp {
         let post_cmd = make_input(cx, "e.g. nmcli con down \"Work VPN\"", &p.post_command);
         let width = make_input(cx, "1920", &p.width.to_string());
         let height = make_input(cx, "1080", &p.height.to_string());
+        let ssh = make_input(cx, "e.g. admin@bastion.example.com:22", &p.ssh_tunnel);
         let group = original.as_ref().and_then(|n| {
             self.books
                 .books
@@ -66,7 +67,7 @@ impl NexDeskApp {
         };
         let first = name.read(cx).focus_handle.clone();
         for input in [
-            &name, &host, &user, &domain, &pre_cmd, &post_cmd, &width, &height,
+            &name, &host, &user, &domain, &pre_cmd, &post_cmd, &width, &height, &ssh,
         ] {
             cx.subscribe(input, |this, _, _: &TextInputEvent, cx| {
                 if this.editor.is_some() {
@@ -92,8 +93,16 @@ impl NexDeskApp {
             require_nla: p.require_nla,
             zero_trust: p.zero_trust,
             // Show the security options straight away for a connection that uses them.
-            advanced: p.require_nla || p.zero_trust || p.dynamic_resize,
+            advanced: p.require_nla
+                || p.zero_trust
+                || p.dynamic_resize
+                || p.color_depth != 0
+                || p.max_fps != 0
+                || !p.ssh_tunnel.is_empty(),
             speed: p.speed,
+            color_depth: p.color_depth,
+            max_fps: p.max_fps,
+            ssh,
             open_dropdown: None,
             group_initial: group.clone(),
             group,
@@ -245,6 +254,19 @@ impl NexDeskApp {
         cx.notify();
     }
 
+    /// Colour depth (`"depth"`) or frame-rate limit (`"fps"`) picked in the editor.
+    pub(super) fn set_editor_number(&mut self, which: &str, v: u8, cx: &mut Context<Self>) {
+        if let Some(ed) = self.editor.as_mut() {
+            match which {
+                "depth" => ed.color_depth = v,
+                _ => ed.max_fps = v,
+            }
+            ed.open_dropdown = None;
+        }
+        self.save_editor(cx);
+        cx.notify();
+    }
+
     pub(super) fn toggle_editor_advanced(&mut self, cx: &mut Context<Self>) {
         if let Some(ed) = self.editor.as_mut() {
             ed.advanced = !ed.advanced;
@@ -292,6 +314,9 @@ impl NexDeskApp {
             dynamic_resize: ed.dynamic_resize,
             require_nla: ed.require_nla,
             zero_trust: ed.zero_trust,
+            color_depth: ed.color_depth,
+            max_fps: ed.max_fps,
+            ssh_tunnel: ed.ssh.read(cx).value().trim().to_string(),
             // Not edited in the dialog: keep the star of the connection being edited.
             favorite: ed.original.as_ref().is_some_and(|n| {
                 self.state

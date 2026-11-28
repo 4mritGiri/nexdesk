@@ -207,7 +207,10 @@ mod tests {
         std::thread::sleep(Duration::from_millis(800));
         let k = Keyring::open();
         assert!(wait(&k, |k| k.is_loaded()));
-        assert_eq!(k.get(&name).map(|s| s.expose().to_string()).as_deref(), Some("pässwörd"));
+        assert_eq!(
+            k.get(&name).map(|s| s.expose().to_string()).as_deref(),
+            Some("pässwörd")
+        );
         k.remove(&name);
         drop(k);
         std::thread::sleep(Duration::from_millis(800));

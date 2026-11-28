@@ -117,7 +117,9 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
         }
     };
     builder = builder.with_performance_flags(flags);
-    if spec.speed == Speed::Slow {
+    if spec.color_depth != 0 {
+        builder = builder.with_color_depth(u32::from(spec.color_depth));
+    } else if spec.speed == Speed::Slow {
         builder = builder.with_color_depth(16);
     }
     let mut config = builder.build()?;
@@ -179,6 +181,21 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
         config.destination().port(),
         rtt.clone(),
     );
+    // SSH jump host: the TCP connection goes to the tunnel's local end; the certificate name and
+    // pinning above still use the real server.
+    let mut tunnel = if spec.ssh_tunnel.trim().is_empty() {
+        None
+    } else {
+        let t = crate::tunnel::Tunnel::start(
+            &spec.ssh_tunnel,
+            config.destination().name(),
+            config.destination().port(),
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        config.set_connect_via(t.local);
+        eprintln!("{}: through SSH jump host {}", spec.host, spec.ssh_tunnel);
+        Some(t)
+    };
     let mut client = RdpClient::new(config, out_tx);
     let input_tx = client.input_sender();
     let traffic = client.traffic();
@@ -209,6 +226,16 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
+            if let Some(t) = tunnel.as_mut() {
+                let _ = proxy.send_event(UserEvent::Rdp(
+                    id,
+                    RdpOutputEvent::Stage("Opening the SSH tunnel"),
+                ));
+                if let Err(e) = t.wait_ready() {
+                    let _ = proxy.send_event(UserEvent::SessionError(id, e));
+                    return; // the tunnel is dropped (ssh stopped) here
+                }
+            }
             rt.block_on(async move {
                 let forward = async {
                     while let Some(ev) = out_rx.recv().await {
@@ -219,6 +246,7 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
                 };
                 tokio::join!(client.run(), forward);
             });
+            drop(tunnel); // stop ssh with the session
         })?;
 
     Ok(Started {

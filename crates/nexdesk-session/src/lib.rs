@@ -335,6 +335,16 @@ impl SessionManager {
         if profile.dynamic_resize {
             cmd.arg("--dynamic-resize");
         }
+        if profile.color_depth != 0 {
+            cmd.arg("--color-depth")
+                .arg(profile.color_depth.to_string());
+        }
+        if profile.max_fps != 0 {
+            cmd.arg("--max-fps").arg(profile.max_fps.to_string());
+        }
+        if !profile.ssh_tunnel.trim().is_empty() {
+            cmd.arg("--ssh-tunnel").arg(profile.ssh_tunnel.trim());
+        }
         let prefs = nexdesk_core::settings::Settings::load();
         if profile.fullscreen || prefs.start_fullscreen {
             cmd.arg("--fullscreen");

@@ -86,6 +86,10 @@ pub struct Config {
     /// NexDesk patch: certificate verifier used for the TLS handshake (`None` = stock behaviour,
     /// i.e. accept every certificate).
     pub(crate) tls_verifier: Option<TlsVerifier>,
+
+    /// NexDesk patch: open the TCP connection to this address instead of the destination (an
+    /// SSH tunnel's local end). TLS names and credentials still use the destination.
+    pub(crate) connect_via: Option<std::net::SocketAddr>,
 }
 
 /// NexDesk patch: shared rustls certificate verifier.
@@ -95,6 +99,11 @@ impl Config {
     /// NexDesk patch: install a certificate verifier for the TLS handshake.
     pub fn set_tls_verifier(&mut self, verifier: TlsVerifier) {
         self.tls_verifier = Some(verifier);
+    }
+
+    /// NexDesk patch: connect to `addr` (e.g. a local SSH tunnel) instead of the destination.
+    pub fn set_connect_via(&mut self, addr: std::net::SocketAddr) {
+        self.connect_via = Some(addr);
     }
 
     /// Connector configuration handed to the RDP connection sequence.
@@ -1226,6 +1235,7 @@ impl ConfigBuilder {
             properties,
             extensions: self.extensions,
             tls_verifier: None,
+            connect_via: None,
         })
     }
 

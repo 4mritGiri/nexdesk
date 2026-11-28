@@ -72,6 +72,11 @@ impl Speed {
     }
 }
 
+/// Colour depths offered in the editor (bits per pixel).
+pub const COLOR_DEPTHS: [u8; 3] = [16, 24, 32];
+/// Frame-rate limits offered in the editor.
+pub const FPS_CAPS: [u8; 3] = [15, 30, 60];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
@@ -97,6 +102,12 @@ pub struct Profile {
     pub zero_trust: bool,
     /// Starred in the connection list.
     pub favorite: bool,
+    /// Colour depth in bits per pixel (16, 24 or 32); 0 = chosen by the quality preset.
+    pub color_depth: u8,
+    /// Highest frame rate the session window draws (0 = no limit).
+    pub max_fps: u8,
+    /// SSH jump host `[user@]host[:port]`; empty = connect directly.
+    pub ssh_tunnel: String,
 }
 
 impl Profile {
@@ -126,6 +137,9 @@ impl Default for Profile {
             require_nla: false,
             zero_trust: false,
             favorite: false,
+            color_depth: 0,
+            max_fps: 0,
+            ssh_tunnel: String::new(),
         }
     }
 }
@@ -134,6 +148,11 @@ impl Profile {
     /// Build from a parsed `.rdp` file; `name` is usually the file stem.
     pub fn from_rdp(name: &str, f: &RdpFile) -> Self {
         let (width, height) = f.desktop_size().unwrap_or((1920, 1080));
+        let depth = f
+            .get_int("session bpp")
+            .and_then(|v| u8::try_from(v).ok())
+            .filter(|v| COLOR_DEPTHS.contains(v))
+            .unwrap_or(0);
         Self {
             name: name.to_string(),
             host: f.full_address().unwrap_or("").to_string(),
@@ -157,6 +176,14 @@ impl Profile {
             require_nla: f.get_int("nexdesk require nla") == Some(1),
             zero_trust: f.get_int("nexdesk zero trust") == Some(1),
             favorite: f.get_int("nexdesk favorite") == Some(1),
+            color_depth: depth,
+            max_fps: f
+                .get_int("nexdesk max fps")
+                .and_then(|v| u8::try_from(v).ok())
+                .filter(|v| FPS_CAPS.contains(v))
+                .unwrap_or(0),
+            // Never taken from a file that may come from somebody else; see `from_rdp_trusted`.
+            ssh_tunnel: String::new(),
         }
     }
 
@@ -165,6 +192,11 @@ impl Profile {
         let mut p = Self::from_rdp(name, f);
         p.pre_command = f.get_str("nexdesk pre command").unwrap_or("").to_string();
         p.post_command = f.get_str("nexdesk post command").unwrap_or("").to_string();
+        p.ssh_tunnel = f
+            .get_str("nexdesk ssh tunnel")
+            .filter(|t| crate::sshtunnel::parse(t).is_ok())
+            .unwrap_or("")
+            .to_string();
         p
     }
 
@@ -202,6 +234,18 @@ impl Profile {
         if self.favorite {
             s.push_str("nexdesk favorite:i:1\r\n");
         }
+        if self.color_depth != 0 {
+            s.push_str(&format!("session bpp:i:{}\r\n", self.color_depth));
+        }
+        if self.max_fps != 0 {
+            s.push_str(&format!("nexdesk max fps:i:{}\r\n", self.max_fps));
+        }
+        if !self.ssh_tunnel.trim().is_empty() {
+            s.push_str(&format!(
+                "nexdesk ssh tunnel:s:{}\r\n",
+                clean(self.ssh_tunnel.trim())
+            ));
+        }
         if !self.pre_command.trim().is_empty() {
             s.push_str(&format!(
                 "nexdesk pre command:s:{}\r\n",
@@ -226,6 +270,9 @@ impl Profile {
         }
         if self.width < 200 || self.height < 200 {
             return Err("Desktop size is too small (minimum 200x200)");
+        }
+        if !self.ssh_tunnel.trim().is_empty() {
+            crate::sshtunnel::parse(&self.ssh_tunnel)?;
         }
         crate::hooks::validate(&self.pre_command)
             .map_err(|_| "Before-connect command is not valid (check quotes)")?;
@@ -344,6 +391,9 @@ mod tests {
             require_nla: true,
             zero_trust: true,
             favorite: true,
+            color_depth: 24,
+            max_fps: 30,
+            ssh_tunnel: "ops@bastion.corp:2222".into(),
         }
     }
 
@@ -354,6 +404,20 @@ mod tests {
         assert!(text.contains("nexdesk pre command:s:"));
         let imported = Profile::from_rdp("x", &RdpFile::parse(&text));
         assert!(imported.pre_command.is_empty() && imported.post_command.is_empty());
+        // a jump host is only read from NexDesk's own store; display settings always are
+        assert!(imported.ssh_tunnel.is_empty());
+        assert_eq!((imported.color_depth, imported.max_fps), (24, 30));
+        let own = Profile::from_rdp_trusted("x", &RdpFile::parse(&text));
+        assert_eq!(own.ssh_tunnel, "ops@bastion.corp:2222");
+        let evil = Profile {
+            ssh_tunnel: "-oProxyCommand=sh".into(),
+            ..sample()
+        };
+        assert!(evil.validate().is_err());
+        let evil_file = text.replace("ops@bastion.corp:2222", "-oProxyCommand=touch");
+        assert!(Profile::from_rdp_trusted("x", &RdpFile::parse(&evil_file))
+            .ssh_tunnel
+            .is_empty());
         let bad = Profile {
             pre_command: "echo 'open".into(),
             ..sample()
