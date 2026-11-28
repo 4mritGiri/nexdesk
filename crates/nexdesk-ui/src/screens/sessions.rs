@@ -339,8 +339,23 @@ pub fn session_view(
     sessions: Vec<SessionInfo>,
     live: &LiveMap,
     hovered: Option<u64>,
+    sort: Option<crate::components::table::TableSort>,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
+    let mut sessions = sessions;
+    if let Some(s) = sort {
+        sessions.sort_by(|a, b| {
+            s.apply(match s.col {
+                "state" => format!("{:?}", a.state).cmp(&format!("{:?}", b.state)),
+                "elapsed" => a.elapsed.cmp(&b.elapsed),
+                _ => a
+                    .profile
+                    .name
+                    .to_lowercase()
+                    .cmp(&b.profile.name.to_lowercase()),
+            })
+        });
+    }
     let header = div()
         .w_full()
         .flex()

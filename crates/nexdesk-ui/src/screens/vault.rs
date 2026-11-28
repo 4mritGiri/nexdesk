@@ -257,6 +257,7 @@ pub fn vault_view(
     status: VaultStatus,
     cards: Vec<VaultCard>,
     filter: &str,
+    sort: Option<crate::components::table::TableSort>,
     vault_filter: usize,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
@@ -298,7 +299,7 @@ pub fn vault_view(
         .collect();
     let vault_filter = vault_filter.min(tab_names.len() - 1);
 
-    let shown: Vec<VaultCard> = cards
+    let mut shown: Vec<VaultCard> = cards
         .into_iter()
         .filter(|c| {
             (vault_filter == 0 || c.category == SECRET_CATEGORIES[vault_filter - 1])
@@ -308,6 +309,17 @@ pub fn vault_view(
                         .any(|f| f.to_lowercase().contains(filter)))
         })
         .collect();
+    if let Some(s) = sort {
+        let lc = |x: &str| x.to_lowercase();
+        shown.sort_by(|a, b| {
+            s.apply(match s.col {
+                "category" => lc(&a.category)
+                    .cmp(&lc(&b.category))
+                    .then_with(|| lc(&a.title).cmp(&lc(&b.title))),
+                _ => lc(&a.title).cmp(&lc(&b.title)),
+            })
+        });
+    }
 
     let header_badge = div()
         .flex()

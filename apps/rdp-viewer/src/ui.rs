@@ -1965,8 +1965,9 @@ mod tests {
         let transfers = nexdesk_clipboard::Transfers::default();
         let a = transfers.start("db_audit_nov2026.csv", false, 44_879_052);
         transfers.finish(a, Ok(()));
-        let b = transfers.start("nginx_prod_cert.pem", true, 18_841);
-        transfers.finish(b, Ok(()));
+        let b = transfers.start("nginx_prod_cert.pem", false, 18_841_000);
+        transfers.progress(b, 6_000_000);
+        transfers.set_paused(b, true);
         let r = transfers.start("deploy_agent_arm64.msi", true, 117_440_512);
         transfers.progress(r, 70_000_000);
         let list = transfers.snapshot();

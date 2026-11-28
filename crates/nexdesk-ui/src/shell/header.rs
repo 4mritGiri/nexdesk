@@ -104,7 +104,9 @@ pub struct HeaderState {
     pub searchable: bool,
     pub menu_open: bool,
     pub sort_open: bool,
-    /// The connections have a chosen order.
+    /// This screen has a list the header sort button can order.
+    pub sortable: bool,
+    /// The user picked an order for this screen's list.
     pub sorted: bool,
     /// Selected connection: (name, strict security).
     pub selected: Option<(String, bool)>,
@@ -322,8 +324,8 @@ pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -
         .child(hbtn(
             "h-sort",
             "sort",
-            h.on_connections,
-            h.sort_open || (h.on_connections && h.sorted),
+            h.sortable,
+            h.sort_open || (h.sortable && h.sorted),
             cx,
             |this, _w, cx| {
                 this.sort_menu_open = !this.sort_menu_open;

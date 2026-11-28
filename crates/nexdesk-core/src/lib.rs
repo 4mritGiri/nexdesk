@@ -19,3 +19,4 @@ pub mod sshtunnel;
 pub mod totp;
 pub mod vault;
 pub mod vpn;
+pub mod winsize;

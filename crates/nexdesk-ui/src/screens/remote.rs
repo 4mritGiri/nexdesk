@@ -101,6 +101,102 @@ fn quick_chip(
         )
 }
 
+/// Connection types of "Establish Session": (label, hint under the address).
+pub const MODES: [(&str, &str); 3] = [
+    (
+        "NexDesk Direct (P2P · ID or address)",
+        "e.g. 842 910 334 (through the relay) or 172.31.203.37 (direct)",
+    ),
+    (
+        "RDP · Windows Remote Desktop",
+        "e.g. 172.31.203.37 or pc.corp.local:3390",
+    ),
+    (
+        "RDP · Low bandwidth (16-bit, 30 FPS)",
+        "For VPN, mobile or slow links: fewer colours and frames",
+    ),
+];
+
+/// The connection-type dropdown and its menu.
+fn mode_select(mode: usize, open: bool, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+    let mode = mode.min(MODES.len() - 1);
+    let mut d = div().flex_1().min_w(px(200.)).relative().child(
+        div()
+            .id("remote-mode")
+            .h(px(36.))
+            .px_3()
+            .rounded(px(8.))
+            .bg(panel_2())
+            .border_1()
+            .border_color(if open { accent() } else { border() })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .text_sm()
+            .text_color(text())
+            .cursor_pointer()
+            .hover(|s| s.border_color(accent()))
+            .on_click(cx.listener(|this, _e, _w, cx| {
+                this.remote_mode_open = !this.remote_mode_open;
+                cx.notify();
+            }))
+            .child(div().truncate().child(MODES[mode].0))
+            .child(ico(
+                if open { "chevron-up" } else { "chevron-down" },
+                14.,
+                muted(),
+            )),
+    );
+    if open {
+        let mut menu = div()
+            .id("remote-mode-menu")
+            .absolute()
+            .top(px(40.))
+            .left_0()
+            .right_0()
+            .p_1()
+            .rounded(px(8.))
+            .bg(popover())
+            .border_1()
+            .border_color(border())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _e, _w, cx| {
+                this.remote_mode_open = false;
+                cx.notify();
+            }));
+        for (i, (label, _)) in MODES.iter().enumerate() {
+            let on = i == mode;
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("remote-mode-{i}")))
+                    .h(px(32.))
+                    .px_3()
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_sm()
+                    .text_color(if on { accent_hover() } else { text() })
+                    .when(on, |d| d.bg(row_hover()))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(row_hover()))
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.remote_mode = i;
+                        this.remote_mode_open = false;
+                        cx.notify();
+                    }))
+                    .child(*label)
+                    .when(on, |d| d.child(ico("check", 14., accent_hover()))),
+            );
+        }
+        d = d.child(gpui::deferred(menu).with_priority(5));
+    }
+    d
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn remote_view(
     addr: Entity<TextInput>,
@@ -119,8 +215,11 @@ pub fn remote_view(
     _chat_input: Entity<TextInput>,
     profiles: &[Profile],
     probes: &HostProbes,
+    mode: usize,
+    mode_open: bool,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
+    let mode = mode.min(MODES.len() - 1);
     // ---- Left card: Connect to remote machine
     let left = div()
         .flex_1()
@@ -160,10 +259,13 @@ pub fn remote_view(
                 .child(div().flex_1())
                 .child(
                     div()
+                        .id("remote-fill")
                         .text_xs()
                         .text_color(accent())
                         .cursor_pointer()
-                        .child("Fill Sample IP"),
+                        .hover(|s| s.text_color(accent_hover()))
+                        .on_click(cx.listener(|this, _e, _w, cx| this.fill_remote_from_saved(cx)))
+                        .child("Fill from saved"),
                 ),
         )
         // Address input
@@ -173,12 +275,7 @@ pub fn remote_view(
                 .flex_col()
                 .gap_1()
                 .child(field(addr.clone(), cx))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(dim())
-                        .child("e.g. 842 910 334 or 172.31.203.37"),
-                ),
+                .child(div().text_xs().text_color(dim()).child(MODES[mode].1)),
         )
         // Protocol selector row + connect button
         .child(
@@ -186,23 +283,7 @@ pub fn remote_view(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(36.))
-                        .px_3()
-                        .rounded(px(8.))
-                        .bg(panel_2())
-                        .border_1()
-                        .border_color(border())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_sm()
-                        .text_color(text())
-                        .child("RDP - Hardware Accel (60 FPS)")
-                        .child(ico("chevron-down", 14., muted())),
-                )
+                .child(mode_select(mode, mode_open, cx))
                 .child(
                     Button::new(
                         "remote-connect",
@@ -214,8 +295,8 @@ pub fn remote_view(
                     )
                     .primary()
                     .enabled(!probing)
-                    .on_click(cx.listener(|this, _e, _w, cx| {
-                        this.remote_connect(cx);
+                    .on_click(cx.listener(|this, _e, w, cx| {
+                        this.establish_session(w, cx);
                     })),
                 ),
         )

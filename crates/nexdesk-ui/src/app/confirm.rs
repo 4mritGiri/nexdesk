@@ -18,6 +18,8 @@ pub enum ConfirmAction {
     RemoveVaultEntry(String),
     WipeVaultPasswords,
     ClearLog(LogKind),
+    /// Log entries by their selection key.
+    DeleteLogEntries(LogKind, std::collections::HashSet<SharedString>),
     DisconnectSession(u64),
 }
 
@@ -220,6 +222,31 @@ impl NexDeskApp {
         );
     }
 
+    /// Selected rows of a log table.
+    pub fn ask_delete_log_entries(
+        &mut self,
+        kind: LogKind,
+        keys: Vec<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if keys.is_empty() {
+            return;
+        }
+        let n = keys.len();
+        self.ask(
+            ConfirmDialog::new(
+                format!(
+                    "Delete {}?",
+                    plural(n, "log entry").replace("entrys", "entries")
+                ),
+                "The selected entries are removed from the log on disk. This cannot be undone.",
+                "Delete",
+                ConfirmAction::DeleteLogEntries(kind, keys.into_iter().collect()),
+            ),
+            cx,
+        );
+    }
+
     pub fn ask_disconnect_session(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
         self.ask(
             ConfirmDialog::new(
@@ -269,8 +296,9 @@ impl NexDeskApp {
                     LogKind::Alarm => "All alarms acknowledged.".into(),
                     _ => "Log cleared.".into(),
                 };
-                self.refresh_logs();
+                self.reload_logs();
             }
+            ConfirmAction::DeleteLogEntries(kind, keys) => self.delete_log_entries(kind, &keys),
             ConfirmAction::DisconnectSession(id) => self.disconnect_session(id, cx),
         }
         window.focus(&self.root_focus, cx);

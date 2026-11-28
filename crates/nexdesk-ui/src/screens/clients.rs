@@ -154,10 +154,11 @@ pub fn clients_view(
     clients: &[Client],
     tier_filter: usize,
     filter: &str,
+    sort: Option<crate::components::table::TableSort>,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let wanted = tier_of_filter(tier_filter);
-    let shown: Vec<&Client> = clients
+    let mut shown: Vec<&Client> = clients
         .iter()
         .filter(|c| wanted.is_none_or(|t| c.tier == t))
         .filter(|c| {
@@ -167,6 +168,17 @@ pub fn clients_view(
                     .any(|f| f.to_lowercase().contains(filter))
         })
         .collect();
+    if let Some(s) = sort {
+        let lc = |x: &str| x.to_lowercase();
+        shown.sort_by(|a, b| {
+            s.apply(match s.col {
+                "tier" => (a.tier as u8).cmp(&(b.tier as u8)),
+                "region" => lc(&a.region).cmp(&lc(&b.region)),
+                "endpoints" => a.endpoints.cmp(&b.endpoints),
+                _ => lc(&a.name).cmp(&lc(&b.name)),
+            })
+        });
+    }
 
     // Header count badge
     let count_badge = badge(format!("{} Accounts", clients.len()), Tone::Neutral);

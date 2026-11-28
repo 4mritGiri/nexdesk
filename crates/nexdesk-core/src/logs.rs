@@ -184,18 +184,75 @@ pub fn read_tail_in(dir: &Path, kind: Kind, max: usize) -> Vec<Entry> {
     };
     text.lines()
         .rev()
-        .filter_map(|l| {
-            let mut p = l.split('\t');
-            let ts_ms = p.next()?.parse().ok()?;
-            let level = Level::from_code(p.next()?);
-            Some(Entry {
-                ts_ms,
-                level,
-                fields: p.map(unesc).collect(),
-            })
-        })
+        .filter_map(parse_line)
         .take(max)
         .collect()
+}
+
+fn parse_line(l: &str) -> Option<Entry> {
+    let mut p = l.split('\t');
+    let ts_ms = p.next()?.parse().ok()?;
+    let level = Level::from_code(p.next()?);
+    Some(Entry {
+        ts_ms,
+        level,
+        fields: p.map(unesc).collect(),
+    })
+}
+
+/// Size and modification time of a log file: changes whenever an entry is appended, so a
+/// screen can skip re-reading a log that did not change.
+pub fn stamp(kind: Kind) -> Option<(u64, SystemTime)> {
+    let m = std::fs::metadata(log_dir()?.join(kind.file_name())).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Delete the entries for which `drop` says yes; returns how many were removed.
+pub fn remove_where(kind: Kind, drop: impl Fn(&Entry) -> bool) -> std::io::Result<usize> {
+    match log_dir() {
+        Some(d) => remove_where_in(&d, kind, drop),
+        None => Ok(0),
+    }
+}
+
+/// The file is rewritten next to the original and renamed over it. An entry another process
+/// appends in the few microseconds between reading and renaming can be lost; acceptable for a
+/// user-requested cleanup of an activity log.
+pub fn remove_where_in(
+    dir: &Path,
+    kind: Kind,
+    drop: impl Fn(&Entry) -> bool,
+) -> std::io::Result<usize> {
+    let path = dir.join(kind.file_name());
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut kept = String::with_capacity(text.len());
+    let mut removed = 0;
+    for l in text.lines() {
+        if parse_line(l).is_some_and(|e| drop(&e)) {
+            removed += 1;
+        } else {
+            kept.push_str(l);
+            kept.push('\n');
+        }
+    }
+    if removed == 0 {
+        return Ok(0);
+    }
+    let tmp = dir.join(format!(".{}.tmp", kind.file_name()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(&tmp)?.write_all(kept.as_bytes())?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(removed)
 }
 
 pub fn clear(kind: Kind) {
@@ -345,6 +402,21 @@ mod tests {
         let d = std::env::temp_dir().join(format!("nexdesk-logs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn removes_selected_entries() {
+        let d = tmp("rm");
+        for (i, m) in ["one", "two\tx", "three"].iter().enumerate() {
+            append_in(&d, Kind::Alarm, Level::Warn, &[m, "h"], 1000 + i as u64).unwrap();
+        }
+        let n = remove_where_in(&d, Kind::Alarm, |e| e.fields[0] != "three").unwrap();
+        assert_eq!(n, 2);
+        let v = read_tail_in(&d, Kind::Alarm, 10);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].fields[0], "three");
+        assert_eq!(remove_where_in(&d, Kind::Console, |_| true).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

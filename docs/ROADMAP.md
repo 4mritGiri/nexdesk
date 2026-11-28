@@ -6,7 +6,7 @@ Order is chosen by: (1) fixes something users hit daily, (2) needs no upstream w
 Details and feasibility per feature are in `docs/FEATURE_MATRIX.md`.
 
 ## Done
-Sidebar: Devices, Address Books, Logs (Connection, File, Alarm, Console). Follow-ups: live log tail without Refresh, export logs (CSV), per-transfer rows with byte counts and speed, online/latency probe on Devices, address-book import/export, tags.
+Sidebar: Devices, Address Books, Logs (Connection, File, Alarm, Console). Follow-ups: live log tail without Refresh, export logs (CSV, **done**: Bulk Actions → Export Selected CSV), per-transfer rows with byte counts and speed, online/latency probe on Devices, address-book import/export, tags.
 Manager header bar (sidebar toggle, back/forward, search, grid/list), session header bar, speed presets (LAN / Balanced / Slow network).
 Clipboard (text, images, files both ways), drag & drop, TLS verification + known hosts, in-session toolbar,
 Adwaita-dark restyle of manager and viewer.
@@ -24,7 +24,7 @@ Exit criteria: all unit tests green; manual test pass on Ubuntu X11 and Wayland 
 
 ## P2 – Management and resilience (3–4 weeks)
 Groups/quick connect/tabs, auto-reconnect (**done**: 6 attempts, 2→30 s backoff, never after a rejected sign-in), SSH tunnel (**done**: per-connection jump host, keys/agent only), **VPN control** (**done**; NetworkManager profile picker in the connection editor, status "VPN connecting → Connected → RDP", wait-for-reachability, optional bring-down after the session; not urgent), performance profiles (text vs media), colour depth and FPS cap (**done**: per connection),
-SSH tunnel for RDP (also the post-quantum path for RDP, see `docs/SECURITY_DESIGN.md`), transfers manager with queue and collision dialog, clipboard history (**done**: last 5 texts, ⋯ menu), pre-connection baseline check, GUI e2e harness.
+SSH tunnel for RDP (also the post-quantum path for RDP, see `docs/SECURITY_DESIGN.md`), transfers manager with queue and collision dialog, clipboard history (**done**: last 5 texts, ⋯ menu), pre-connection baseline check (**done**), GUI e2e harness.
 
 ## P3 – Heavy protocol work (6–10 weeks, parts depend on IronRDP)
 Drive redirection (RDPDR), multi-monitor, wgpu renderer / HiDPI, download resume, audio, session recording, PAM/polkit unlock.

@@ -190,6 +190,73 @@ impl NexDeskApp {
         self.remote_msg = "Contacting the agent...".into();
     }
 
+    /// "Establish Session": NexDesk peer connection, or RDP to the typed address.
+    pub fn establish_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote_mode_open = false;
+        if self.remote_mode == 0 {
+            self.remote_connect(cx);
+            cx.notify();
+            return;
+        }
+        let raw = self.remote_addr.read(cx).value().trim().to_string();
+        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+        if raw.is_empty() {
+            self.remote_msg = "Enter the computer's address, for example 172.31.203.37.".into();
+        } else if nexdesk_network::proto::valid_id(&compact) {
+            self.remote_msg =
+                "A nine digit ID only works with NexDesk Direct. For RDP enter the address.".into();
+        } else if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            self.remote_msg = "The address cannot contain spaces.".into();
+        } else if let Some(i) = self
+            .state
+            .profiles
+            .iter()
+            .position(|p| p.host.trim().eq_ignore_ascii_case(&raw))
+        {
+            // A saved connection for this address: connect it (saved password or prompt).
+            self.selected_profile = Some(i);
+            self.state.selected = Some(i);
+            self.remote_msg = format!(
+                "Connecting to the saved connection \"{}\".",
+                self.state.profiles[i].name
+            );
+            self.open_password_dialog(window, cx);
+        } else {
+            // RDP needs a user name: open the new-connection form with the address filled in.
+            let low = self.remote_mode == 2;
+            self.open_editor_new(window, cx);
+            if let Some(ed) = self.editor.as_mut() {
+                ed.host.update(cx, |i, cx| i.set_value(&raw, cx));
+                if low {
+                    ed.speed = nexdesk_core::profiles::Speed::Slow;
+                    ed.color_depth = 16;
+                    ed.max_fps = 30;
+                    ed.advanced = true;
+                }
+            }
+            self.remote_msg = "Enter the user name for this computer, then connect.".into();
+        }
+        cx.notify();
+    }
+
+    /// "Fill from saved": the address of the selected (or first) saved connection.
+    pub fn fill_remote_from_saved(&mut self, cx: &mut Context<Self>) {
+        let p = self
+            .selected_profile
+            .and_then(|i| self.state.profiles.get(i))
+            .or_else(|| self.state.profiles.first());
+        match p.map(|p| p.host.clone()) {
+            Some(h) => {
+                self.remote_addr.update(cx, |i, cx| i.set_value(&h, cx));
+                if self.remote_mode == 0 {
+                    self.remote_mode = 1; // saved connections are RDP
+                }
+            }
+            None => self.remote_msg = "No saved connections yet.".into(),
+        }
+        cx.notify();
+    }
+
     pub fn toggle_agent(&mut self, cx: &mut Context<Self>) {
         if let Some(mut a) = self.agent.take() {
             a.stop();

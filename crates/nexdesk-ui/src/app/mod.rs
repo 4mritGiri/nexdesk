@@ -7,16 +7,20 @@ mod confirm;
 mod connect;
 mod dialogs;
 mod editor;
+mod logactions;
 mod passwords;
 mod probe;
 mod remote;
 mod render;
 mod runtime;
 mod secrets;
+mod sorting;
 mod text_input;
 mod vault;
 
 pub use confirm::{ConfirmAction, ConfirmDialog};
+pub use logactions::{csv_line, entry_key, host_name};
+pub use sorting::{sort_spec, BOOKS_SORT, CLIENTS_SORT, SESSIONS_SORT, VAULT_SORT};
 
 pub use clients::ClientForm;
 pub use probe::HostProbes;
@@ -131,6 +135,8 @@ pub struct NexDeskApp {
     conn_log: Vec<logs::Entry>,
     pub probes: HostProbes,
     log_loaded: Option<std::time::Instant>,
+    /// Size and time of the log files last read; unchanged files are not read again.
+    log_stamp: Option<Vec<Option<(u64, std::time::SystemTime)>>>,
     pub books: AddressBooks,
     pub book_sel: Option<usize>,
     /// Address Books "New Entry": picker of saved connections to add to the selected directory.
@@ -173,6 +179,8 @@ pub struct NexDeskApp {
     pub(crate) store_wizard: bool,
     /// Header sort menu is open.
     pub(crate) sort_menu_open: bool,
+    /// Pre-connection security check: (connection name, address, findings once done).
+    pub(crate) sec_check: Option<(String, String, Option<Vec<SecFinding>>)>,
     vault_dialog: Option<VaultDlg>,
     vault_pw1: Entity<TextInput>,
     vault_pw2: Entity<TextInput>,
@@ -208,6 +216,9 @@ pub struct NexDeskApp {
     pub share_clipboard: bool,
     /// Show the relay server and sharing options on the Remote Control page.
     pub remote_adv: bool,
+    /// Remote Control: chosen connection type (index into `screens::remote::MODES`).
+    pub remote_mode: usize,
+    pub remote_mode_open: bool,
     viewers: Vec<std::process::Child>,
     /// Focus anchor for the window itself, so Esc/Enter work when no text field has focus.
     root_focus: FocusHandle,
@@ -221,6 +232,9 @@ pub enum VaultDlg {
     ChangeMaster,
     ShowRecoveryKey,
 }
+
+/// One line of the security check: (level "OK" / "WARN" / "BAD" / "INFO", title, detail).
+pub type SecFinding = (String, String, String);
 
 /// What the Preferences page needs to know about the vault.
 #[derive(Clone, Copy)]
@@ -344,12 +358,14 @@ impl NexDeskApp {
             conn_log: Vec::new(),
             probes: HostProbes::new(),
             log_loaded: None,
+            log_stamp: None,
             books: nexdesk_core::books::default_path()
                 .map(|p| AddressBooks::load(&p))
                 .unwrap_or_else(AddressBooks::in_memory),
             book_sel: None,
             book_picker: false,
             sort_menu_open: false,
+            sec_check: None,
             keyring: (prefs.password_store == nexdesk_core::settings::PasswordStore::Keyring)
                 .then(crate::keyring::Keyring::open),
             store_wizard: prefs.password_store == nexdesk_core::settings::PasswordStore::Ask
@@ -410,6 +426,8 @@ impl NexDeskApp {
             share_view_only: false,
             share_clipboard: true,
             remote_adv: false,
+            remote_mode: 0,
+            remote_mode_open: false,
             viewers: Vec::new(),
             root_focus: cx.focus_handle(),
         };
@@ -558,16 +576,31 @@ impl NexDeskApp {
 
     // ------------------------------------------------------------------
 
+    /// Re-read the logs the current screen shows, skipping files that did not change.
     pub fn refresh_logs(&mut self) {
+        self.log_loaded = Some(std::time::Instant::now());
+        let kind = match self.nav.screen {
+            Screen::Logs(k) => Some(k),
+            _ => None,
+        };
+        let mut stamp = vec![logs::stamp(LogKind::Connection)];
+        if let Some(k) = kind.filter(|k| *k != LogKind::Connection) {
+            stamp.push(logs::stamp(k));
+        }
+        // The screen kind is part of the stamp so switching log pages always reloads.
+        stamp.push(kind.map(|k| (k as u64, std::time::UNIX_EPOCH)));
+        if self.log_stamp.as_ref() == Some(&stamp) {
+            return;
+        }
+        self.log_stamp = Some(stamp);
         self.conn_log = logs::read_tail(LogKind::Connection, 2000);
-        if let Screen::Logs(kind) = self.nav.screen {
+        if let Some(kind) = kind {
             self.log_entries = if kind == LogKind::Connection {
-                self.conn_log.iter().take(500).cloned().collect()
+                self.conn_log.clone()
             } else {
-                logs::read_tail(kind, 500)
+                logs::read_tail(kind, 2000)
             };
         }
-        self.log_loaded = Some(std::time::Instant::now());
     }
 
     // ------------------------------------------------------------------
@@ -575,6 +608,7 @@ impl NexDeskApp {
     // ------------------------------------------------------------------
 
     pub fn navigate(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        self.sort_menu_open = false;
         if self.nav.screen != screen {
             self.history.truncate(self.hist_pos + 1);
             self.history.push(screen);
@@ -629,40 +663,9 @@ impl NexDeskApp {
     }
 
     pub fn run_console_command(&mut self, cx: &mut Context<Self>) {
-        let cmd = self.console_input.read(cx).value().trim().to_string();
-        if cmd.is_empty() {
-            return;
-        }
-        logs::console(LogLevel::Info, "cli", &format!("> {cmd}"));
-        let reply = match cmd.as_str() {
-            "help" => "Commands: status, ping <host>, clear, help".to_string(),
-            "status" => format!(
-                "{} saved profile(s), {} active session(s)",
-                self.state.profiles.len(),
-                self.state.sessions.list().len()
-            ),
-            "clear" => {
-                logs::clear(LogKind::Console);
-                String::new()
-            }
-            other if other.starts_with("ping ") => {
-                let host = other["ping ".len()..].trim();
-                match nexdesk_core::discover::probe_host(
-                    host,
-                    std::time::Duration::from_millis(1500),
-                ) {
-                    Some(d) => format!("{host} answered in {} ms", d.as_millis()),
-                    None => format!("{host} did not answer"),
-                }
-            }
-            other => format!("Unknown command: {other}. Type help."),
-        };
-        if !reply.is_empty() {
-            logs::console(LogLevel::Info, "ok", &reply);
-        }
+        let cmd = self.console_input.read(cx).value().to_string();
         self.console_input.update(cx, |i, cx| i.set_value("", cx));
-        self.refresh_logs();
-        cx.notify();
+        self.console_command(&cmd, cx);
     }
 
     pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {

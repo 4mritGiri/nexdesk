@@ -69,8 +69,14 @@ impl Render for NexDeskApp {
             )
             .into_any_element(),
 
-            Screen::Sessions => session_view(sessions, &self.session_live, self.session_hover, cx)
-                .into_any_element(),
+            Screen::Sessions => session_view(
+                sessions,
+                &self.session_live,
+                self.session_hover,
+                self.tables.sort(SESSIONS_SORT, None),
+                cx,
+            )
+            .into_any_element(),
 
             Screen::Devices => devices_view(
                 &self.state.profiles,
@@ -102,6 +108,8 @@ impl Render for NexDeskApp {
                 self.chat_input.clone(),
                 &self.state.profiles,
                 &self.probes,
+                self.remote_mode,
+                self.remote_mode_open,
                 cx,
             )
             .into_any_element(),
@@ -109,6 +117,7 @@ impl Render for NexDeskApp {
             Screen::AddressBooks => books_view(
                 &self.books,
                 self.book_sel,
+                self.tables.sort(BOOKS_SORT, None),
                 &self.state.profiles,
                 &saved_pw,
                 self.book_input.clone(),
@@ -122,18 +131,30 @@ impl Render for NexDeskApp {
                 &filter,
                 self.log_filter,
                 self.console_input.clone(),
+                self.state
+                    .profiles
+                    .iter()
+                    .find(|p| !p.host.trim().is_empty())
+                    .map(|p| (p.name.clone(), p.host.trim().to_string())),
                 &self.tables,
                 cx,
             )
             .into_any_element(),
 
-            Screen::Clients => clients_view(&self.clients.items, self.client_filter, &filter, cx)
-                .into_any_element(),
+            Screen::Clients => clients_view(
+                &self.clients.items,
+                self.client_filter,
+                &filter,
+                self.tables.sort(CLIENTS_SORT, None),
+                cx,
+            )
+            .into_any_element(),
 
             Screen::Vault => vault_view(
                 self.vault_status(),
                 self.vault_cards(),
                 &filter,
+                self.tables.sort(VAULT_SORT, None),
                 self.vault_filter,
                 cx,
             )
@@ -185,7 +206,9 @@ impl Render for NexDeskApp {
             searchable: self.nav.screen.searchable(),
             menu_open: self.menu_open,
             sort_open: self.sort_menu_open,
-            sorted: self.tables.sort("connections", None).is_some(),
+            sortable: sort_spec(self.nav.screen).is_some(),
+            sorted: sort_spec(self.nav.screen)
+                .is_some_and(|s| self.tables.sort(s.table, None).is_some()),
             selected: self
                 .selected_profile
                 .and_then(|i| self.state.profiles.get(i))
@@ -289,7 +312,11 @@ impl Render for NexDeskApp {
             main = main.child(menu_popover(cx));
         }
         if self.sort_menu_open {
-            main = main.child(sort_popover(self.tables.sort("connections", None), cx));
+            if let Some(spec) = sort_spec(self.nav.screen) {
+                let picked = self.tables.sort(spec.table, None).is_some();
+                let cur = self.tables.sort(spec.table, spec.default);
+                main = main.child(sort_popover(spec, cur, picked, cx));
+            }
         }
         if self.user_menu_open {
             main = main.child(user_menu_popover(
@@ -378,6 +405,14 @@ impl Render for NexDeskApp {
                     this.answer_request(false);
                     cx.notify();
                 }),
+            ));
+        }
+        if let Some((name, host, found)) = &self.sec_check {
+            main = main.child(crate::app::dialogs::security_check_dialog(
+                name,
+                host,
+                found.as_deref(),
+                cx,
             ));
         }
         if self.store_wizard && self.vault_dialog.is_none() {
@@ -693,18 +728,13 @@ pub(super) fn menu_popover(cx: &mut Context<NexDeskApp>) -> impl IntoElement {
     )
 }
 
-/// Header sort button: how the connection cards and table are ordered.
+/// Header sort button: how the current screen's list is ordered.
 pub(super) fn sort_popover(
+    spec: super::sorting::SortSpec,
     current: Option<crate::components::table::TableSort>,
+    picked: bool,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
-    const BY: [(&str, &str, &str); 5] = [
-        ("name", "Name", "sort"),
-        ("endpoint", "Address", "network"),
-        ("group", "Address book", "layers"),
-        ("latency", "Response time", "activity"),
-        ("keychain", "Saved password first", "key"),
-    ];
     let (backdrop, card) = header_popover("sort-backdrop", 62., 230., cx);
     let mut card = card.child(
         div()
@@ -714,9 +744,9 @@ pub(super) fn sort_popover(
             .text_size(px(11.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(dim())
-            .child("SORT CONNECTIONS BY"),
+            .child(spec.heading),
     );
-    for (col, label, glyph) in BY {
+    for &(col, label, glyph) in spec.by {
         let on = current.filter(|s| s.col == col);
         card = card.child(
             div()
@@ -731,7 +761,7 @@ pub(super) fn sort_popover(
                 .text_color(if on.is_some() { accent_hover() } else { text() })
                 .cursor_pointer()
                 .hover(|s| s.bg(row_hover()))
-                .on_click(cx.listener(move |this, _e, _w, cx| this.sort_connections(col, cx)))
+                .on_click(cx.listener(move |this, _e, _w, cx| this.header_sort(col, cx)))
                 .child(ico(
                     glyph,
                     16.,
@@ -746,6 +776,27 @@ pub(super) fn sort_popover(
                     ))
                 }),
         );
+    }
+    if picked {
+        card = card
+            .child(div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(border()))
+            .child(
+                div()
+                    .id("sort-reset")
+                    .h(px(32.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .text_size(px(13.))
+                    .text_color(muted())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(row_hover()))
+                    .on_click(cx.listener(|this, _e, _w, cx| this.header_sort_reset(cx)))
+                    .child(ico("refresh", 15., icon()))
+                    .child("Default order"),
+            );
     }
     backdrop.child(card)
 }

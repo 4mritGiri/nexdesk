@@ -300,7 +300,11 @@ impl App {
     pub fn new(o: Options, first: Spec) -> Self {
         let (placeholder, _) = tokio::sync::mpsc::unbounded_channel();
         Self {
-            initial_size: (u32::from(first.width), u32::from(first.height)),
+            // The size this connection's window was last left at, else the desktop size.
+            initial_size: nexdesk_core::winsize::load(&first.profile)
+                .map_or((u32::from(first.width), u32::from(first.height)), |g| {
+                    (g.width, g.height)
+                }),
             dynamic_resize: false,
             input_tx: placeholder,
             db: Database::new(),
@@ -555,6 +559,7 @@ impl App {
     /// When it was the last one the window closes.
     fn close_current(&mut self, el: &ActiveEventLoop, prefer: Option<u64>) {
         let id = self.cur_id;
+        self.remember_geometry();
         nexdesk_core::live::remove(&self.log_profile);
         if let Some(m) = self.modal.take() {
             if let Some(r) = m.reply {
@@ -1240,6 +1245,23 @@ impl App {
             }
             self.redraw();
         }
+    }
+
+    /// Remember this window's size for the visible connection (not while full screen).
+    fn remember_geometry(&self) {
+        let Some(w) = &self.window else { return };
+        if w.fullscreen().is_some() || self.log_profile.is_empty() {
+            return;
+        }
+        let size = w.inner_size().to_logical::<f64>(w.scale_factor());
+        nexdesk_core::winsize::save(
+            &self.log_profile,
+            nexdesk_core::winsize::Geometry {
+                width: size.width.round() as u32,
+                height: size.height.round() as u32,
+                maximized: w.is_maximized(),
+            },
+        );
     }
 
     /// A new remote picture arrived: draw it now, or once the frame-rate limit allows.
@@ -1998,6 +2020,15 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         };
+        if self
+            .first
+            .as_ref()
+            .and_then(|f| nexdesk_core::winsize::load(&f.profile))
+            .is_some_and(|g| g.maximized)
+            && !self.start_fullscreen
+        {
+            window.set_maximized(true);
+        }
         let context = softbuffer::Context::new(window.clone()).expect("softbuffer context");
         let surface =
             softbuffer::Surface::new(&context, window.clone()).expect("softbuffer surface");
@@ -2276,8 +2307,8 @@ impl ApplicationHandler<UserEvent> for App {
                         if on_close {
                             self.live.card_until = None;
                         }
-                        let cancel = self.panel_geom(self.transfers().len()).and_then(|g| {
-                            chrome::panel_cancel_at(
+                        let action = self.panel_geom(self.transfers().len()).and_then(|g| {
+                            chrome::panel_row_action_at(
                                 &g,
                                 &self.transfers(),
                                 self.files_scroll,
@@ -2286,9 +2317,24 @@ impl ApplicationHandler<UserEvent> for App {
                                 self.ui_scale(),
                             )
                         });
-                        if let (Some(id), Some(c)) = (cancel, self.clipboard.as_ref()) {
-                            if c.transfers().cancel(id) {
-                                self.show_toast("Transfer cancelled");
+                        if let (Some((id, act)), Some(c)) = (action, self.clipboard.clone()) {
+                            let t = c.transfers();
+                            match act {
+                                chrome::RowAction::Cancel => {
+                                    if t.cancel(id) {
+                                        self.show_toast("Transfer cancelled");
+                                    }
+                                }
+                                chrome::RowAction::Pause => {
+                                    let on = !t.is_paused(id);
+                                    if t.set_paused(id, on) {
+                                        self.show_toast(if on {
+                                            "Download paused"
+                                        } else {
+                                            "Download resumed"
+                                        });
+                                    }
+                                }
                             }
                         }
                         match panel {
@@ -2441,6 +2487,9 @@ impl ApplicationHandler<UserEvent> for App {
     /// Give the keyboard back while the window and display still exist. Tearing the
     /// grab down after winit has closed the display is what crashed on close.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        if self.cur_id != 0 {
+            self.remember_geometry();
+        }
         nexdesk_core::live::remove(&self.log_profile);
         for p in &self.parked {
             nexdesk_core::live::remove(&p.log_profile);

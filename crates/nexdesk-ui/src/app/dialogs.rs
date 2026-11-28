@@ -1355,3 +1355,105 @@ pub(super) fn store_wizard_dialog(cx: &mut Context<NexDeskApp>) -> impl IntoElem
             ),
     )
 }
+
+/// Result of the pre-connection security check.
+pub(super) fn security_check_dialog(
+    name: &str,
+    host: &str,
+    findings: Option<&[SecFinding]>,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    let width = 560.;
+    let mut body = div().flex().flex_col().gap_2();
+    match findings {
+        None => {
+            body = body.child(div().py_4().text_sm().text_color(muted()).child(format!(
+                "Checking {host}… (RDP greeting and TLS handshake, no sign-in)"
+            )))
+        }
+        Some(list) => {
+            let bad = list.iter().filter(|f| f.0 == "BAD").count();
+            let warns = list.iter().filter(|f| f.0 == "WARN").count();
+            let (summary, tint) = if bad > 0 {
+                (format!("{bad} problem(s) found"), danger())
+            } else if warns > 0 {
+                (format!("{warns} thing(s) to improve"), warn())
+            } else {
+                ("Looks good".to_string(), ok())
+            };
+            body = body.child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tint)
+                    .child(summary),
+            );
+            for (level, title, detail) in list {
+                let (glyph, color) = match level.as_str() {
+                    "OK" => ("check-circle", ok()),
+                    "WARN" => ("info", warn()),
+                    "BAD" => ("close", danger()),
+                    _ => ("info", muted()),
+                };
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .py(px(6.))
+                        .child(div().pt(px(2.)).child(ico(glyph, 15., color)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_sm().text_color(text()).child(title.clone()))
+                                .when(!detail.is_empty(), |d| {
+                                    d.child(
+                                        div().text_xs().text_color(muted()).child(detail.clone()),
+                                    )
+                                }),
+                        ),
+                );
+            }
+        }
+    }
+    modal_overlay(
+        modal_card(width, popover(), 14.0)
+            .max_h(px(640.))
+            .child(popup_header(
+                width,
+                popup_close("pc-sec", cx, |this, _w, cx| {
+                    this.sec_check = None;
+                    cx.notify();
+                }),
+                Some("shield"),
+                format!("Security check · {name}"),
+            ))
+            .child(
+                div()
+                    .id("sec-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_xs().text_color(dim()).child(
+                        "Only the RDP greeting and TLS handshake are used; no password is sent.",
+                    ))
+                    .child(
+                        Button::new("sec-close", "Close")
+                            .height(32.)
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.sec_check = None;
+                                cx.notify();
+                            })),
+                    ),
+            ),
+    )
+}

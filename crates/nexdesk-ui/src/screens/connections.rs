@@ -12,7 +12,7 @@ use crate::{
     components::{
         badge, empty_card, ico, segmented_labels,
         table::{
-            bulk_button, cell_actions, cell_text, data_table, picked, row_action, tint_pill,
+            bulk_action, cell_actions, cell_text, data_table, picked, row_action, tint_pill,
             ActionKind, Column, Row, Table, Tables, MONO_FONT,
         },
         title_with_info, Button, Tone,
@@ -600,6 +600,7 @@ fn card_menu(
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let name_forget = name_copy.clone();
+    let host_check = host_ping.clone();
     div()
         .id(SharedString::from(format!("card-menu-{index}")))
         .w(px(180.))
@@ -637,6 +638,20 @@ fn card_menu(
                 this.ping_host(&host_ping, cx);
             }),
         ))
+        .child({
+            let (n, h) = (name_copy.clone(), host_check.clone());
+            card_menu_row(
+                format!("cm-sec-{index}"),
+                "shield",
+                "Check Security",
+                accent_hover(),
+                "",
+                cx.listener(move |this, _e, _w, cx| {
+                    this.card_menu = None;
+                    this.check_security(n.clone(), h.clone(), cx);
+                }),
+            )
+        })
         .child(card_menu_row(
             format!("cm-wol-{index}"),
             "power",
@@ -884,15 +899,15 @@ fn bulk_actions(
     hosts: Vec<String>,
     x: &ConnExtras,
     cx: &mut Context<NexDeskApp>,
-) -> Vec<AnyElement> {
+) -> Vec<crate::components::table::BulkAction> {
     let with_pw: Vec<String> = names
         .iter()
         .filter(|n| x.saved.contains(*n))
         .cloned()
         .collect();
-    let mut out = vec![bulk_button(
+    let mut out = vec![bulk_action(
         "conn-bulk-ping",
-        "Ping",
+        "Ping Selected",
         "wifi",
         false,
         cx.listener(move |this, _e, _w, cx| {
@@ -904,7 +919,7 @@ fn bulk_actions(
         }),
     )];
     if !with_pw.is_empty() {
-        out.push(bulk_button(
+        out.push(bulk_action(
             "conn-bulk-forget",
             format!("Forget {} password(s)", with_pw.len()),
             "key",
@@ -912,9 +927,9 @@ fn bulk_actions(
             cx.listener(move |this, _e, _w, cx| this.ask_forget_passwords(with_pw.clone(), cx)),
         ));
     }
-    out.push(bulk_button(
+    out.push(bulk_action(
         "conn-bulk-delete",
-        "Delete",
+        "Delete Selected",
         "trash",
         true,
         cx.listener(move |this, _e, _w, cx| this.ask_delete_profiles(names.clone(), cx)),

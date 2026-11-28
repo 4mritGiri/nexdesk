@@ -343,29 +343,54 @@ fn cancel_in_row(w: i32, u: i32) -> (i32, i32, i32, i32) {
     (w - 12 * u - 34 * u - 8 * u - 46 * u, 50 * u, 46 * u, 20 * u)
 }
 
-/// The running transfer whose "Cancel" link is at (px, py), if any.
-pub fn panel_cancel_at(
+/// "Pause"/"Resume" link of a running download, left of "Cancel".
+fn pause_in_row(w: i32, u: i32) -> (i32, i32, i32, i32) {
+    let (cx, cy, _, ch) = cancel_in_row(w, u);
+    (cx - 6 * u - 54 * u, cy, 54 * u, ch)
+}
+
+/// A button inside a transfer row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    Cancel,
+    /// Pause or resume (toggles).
+    Pause,
+}
+
+/// The row button at (px, py): (transfer id, action).
+pub fn panel_row_action_at(
     g: &PanelGeom,
     list: &[Transfer],
     scroll: i32,
     px: f64,
     py: f64,
     u: i32,
-) -> Option<u64> {
+) -> Option<(u64, RowAction)> {
     let l = g.list;
     if !l.contains(px, py) {
         return None;
     }
-    let (cx, cy, cw, ch) = cancel_in_row(l.w, u);
     list.iter().enumerate().find_map(|(i, t)| {
+        if t.state != TransferState::Running {
+            return None;
+        }
         let ry = l.y + i as i32 * (ROW_H + ROW_GAP) * u - scroll;
-        let r = Rect {
-            x: l.x + cx,
-            y: ry + cy,
-            w: cw,
-            h: ch,
+        let hit = |(x, y, w, h): (i32, i32, i32, i32)| {
+            Rect {
+                x: l.x + x,
+                y: ry + y,
+                w,
+                h,
+            }
+            .contains(px, py)
         };
-        (t.state == TransferState::Running && r.contains(px, py)).then_some(t.id)
+        if hit(cancel_in_row(l.w, u)) {
+            Some((t.id, RowAction::Cancel))
+        } else if !t.upload && hit(pause_in_row(l.w, u)) {
+            Some((t.id, RowAction::Pause))
+        } else {
+            None
+        }
     })
 }
 
@@ -407,6 +432,9 @@ fn draw_row(c: &mut Canvas, t: &Transfer, x: i32, y: i32, w: i32, u: i32) {
         c.rrect(px0, py, fill.max(5 * u), 5 * u, 3 * u, bar_col);
     }
     let status = match &t.state {
+        TransferState::Running if t.paused => {
+            format!("Paused · {}", size(t.done))
+        }
         TransferState::Running => format!("{} of {}", size(t.done), size(t.total)),
         TransferState::Done => format!("{} · Completed", size(t.total)),
         TransferState::Failed(e) => format!("Failed: {e}"),
@@ -415,7 +443,11 @@ fn draw_row(c: &mut Canvas, t: &Transfer, x: i32, y: i32, w: i32, u: i32) {
     let pct_s = format!("{pct}%");
     let pw_s = width_px(&pct_s, 11.0 * uf, true);
     let running = t.state == TransferState::Running;
-    let room = if running { 100 * u } else { 0 };
+    let room = match (running, t.upload) {
+        (true, false) => 160 * u,
+        (true, true) => 100 * u,
+        _ => 0,
+    };
     let status = fit_px(&status, w - 40 * u - pw_s - room, 11.0 * uf, true);
     c.text_px(x + 12 * u, ly, &status, 11.0 * uf, DIM, true);
     if running {
@@ -430,6 +462,27 @@ fn draw_row(c: &mut Canvas, t: &Transfer, x: i32, y: i32, w: i32, u: i32) {
             DANGER,
             false,
         );
+        if !t.upload {
+            let (px_, py_, pw_, ph_) = pause_in_row(w, u);
+            let label = if t.paused { "Resume" } else { "Pause" };
+            c.rrect(
+                x + px_,
+                y + py_,
+                pw_,
+                ph_,
+                5 * u,
+                mix(RAISED, ACCENT_HI, 0.18),
+            );
+            let lw = width_px(label, 10.5 * uf, false);
+            c.text_px(
+                x + px_ + (pw_ - lw) / 2,
+                y + py_ + ph_ / 2,
+                label,
+                10.5 * uf,
+                ACCENT_HI,
+                false,
+            );
+        }
     }
     c.text_px(x + w - 12 * u - pw_s, ly, &pct_s, 11.0 * uf, bar_col, true);
 }
@@ -466,6 +519,16 @@ mod tests {
                 total: 10,
                 done: 5,
                 state: TransferState::Running,
+                paused: false,
+            },
+            Transfer {
+                id: 9,
+                name: "c".into(),
+                upload: false,
+                total: 10,
+                done: 2,
+                state: TransferState::Running,
+                paused: true,
             },
             Transfer {
                 id: 8,
@@ -474,6 +537,7 @@ mod tests {
                 total: 10,
                 done: 10,
                 state: TransferState::Done,
+                paused: false,
             },
         ];
         let (cx, cy, cw, ch) = cancel_in_row(g.list.w, 1);
@@ -483,8 +547,28 @@ mod tests {
                 f64::from(g.list.y + row * (ROW_H + ROW_GAP) + cy + ch / 2),
             )
         };
-        assert_eq!(panel_cancel_at(&g, &rows, 0, at(0).0, at(0).1, 1), Some(7));
-        assert_eq!(panel_cancel_at(&g, &rows, 0, at(1).0, at(1).1, 1), None);
+        assert_eq!(
+            panel_row_action_at(&g, &rows, 0, at(0).0, at(0).1, 1),
+            Some((7, RowAction::Cancel))
+        );
+        // finished row: no buttons
+        assert_eq!(panel_row_action_at(&g, &rows, 0, at(2).0, at(2).1, 1), None);
+        // download row: Pause/Resume left of Cancel; uploads have none
+        let (px_, py_, pw_, ph_) = pause_in_row(g.list.w, 1);
+        let pause_at = |row: i32| {
+            (
+                f64::from(g.list.x + px_ + pw_ / 2),
+                f64::from(g.list.y + row * (ROW_H + ROW_GAP) + py_ + ph_ / 2),
+            )
+        };
+        assert_eq!(
+            panel_row_action_at(&g, &rows, 0, pause_at(1).0, pause_at(1).1, 1),
+            Some((9, RowAction::Pause))
+        );
+        assert_eq!(
+            panel_row_action_at(&g, &rows, 0, pause_at(0).0, pause_at(0).1, 1),
+            None
+        );
         assert_eq!(size(18_841), "18.4 KB");
         assert_eq!(size(117_440_512), "112.0 MB");
     }

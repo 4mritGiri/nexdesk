@@ -6,6 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     rc::Rc,
 };
 
@@ -21,6 +22,7 @@ pub const UI_FONT: &str = "Inter";
 pub const MONO_FONT: &str = "Monospace";
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type SharedClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Which column a table is ordered by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,12 +56,39 @@ pub struct Tables {
     anchor: HashMap<&'static str, SharedString>,
     /// Table whose "Select" menu is open.
     pub menu: Option<&'static str>,
+    /// Table whose "Bulk Actions" menu is open.
+    pub bulk_menu: Option<&'static str>,
+    /// Current page (0-based) of paged tables.
+    page: HashMap<&'static str, usize>,
 }
+
+/// Rows per page of a paged table. Drawing only one page keeps long logs responsive:
+/// every row is a dozen elements and the whole window re-renders on hover.
+pub const PAGE_SIZE: usize = 50;
 
 impl Tables {
     /// Current sort of `table`, or `default` when the user has not picked one.
     pub fn sort(&self, table: &'static str, default: Option<TableSort>) -> Option<TableSort> {
         self.sort.get(table).copied().or(default)
+    }
+
+    /// Rows of `table` to draw when it has `total` rows (clamps a page left behind
+    /// by a shorter list).
+    pub fn page_range(&self, table: &'static str, total: usize) -> Range<usize> {
+        let pages = total.div_ceil(PAGE_SIZE).max(1);
+        let p = self.page.get(table).copied().unwrap_or(0).min(pages - 1);
+        let start = p * PAGE_SIZE;
+        start..(start + PAGE_SIZE).min(total)
+    }
+
+    /// Forget the chosen order (back to the screen's default).
+    pub fn reset_sort(&mut self, table: &'static str) {
+        self.sort.remove(table);
+        self.page.remove(table);
+    }
+
+    pub fn set_page(&mut self, table: &'static str, page: usize) {
+        self.page.insert(table, page);
     }
 
     /// Same column flips direction; a new column starts ascending.
@@ -74,6 +103,7 @@ impl Tables {
             _ => TableSort::asc(col),
         };
         self.sort.insert(table, next);
+        self.page.remove(table);
     }
 
     pub fn selected(&self, table: &'static str) -> Option<&HashSet<SharedString>> {
@@ -266,8 +296,12 @@ pub struct Table {
     pub sort: Option<TableSort>,
     /// Show checkboxes and the bulk bar.
     pub selectable: bool,
-    /// Buttons for the bulk bar; build them with [`bulk_button`].
-    pub bulk_actions: Vec<AnyElement>,
+    /// Entries of the bulk bar's "Bulk Actions" menu; build them with [`bulk_action`].
+    pub bulk_actions: Vec<BulkAction>,
+    /// Keys of every row when `rows` holds only one page (see [`Table::paged`]).
+    pub all_keys: Option<Vec<SharedString>>,
+    /// Index of `rows[0]` in `all_keys`.
+    pub first: usize,
     pub empty: SharedString,
     pub row_height: f32,
     /// Extra entries for the "Select" menu: label and the row keys it ticks.
@@ -283,6 +317,8 @@ impl Table {
             sort: None,
             selectable: false,
             bulk_actions: Vec::new(),
+            all_keys: None,
+            first: 0,
             empty: "Nothing to show.".into(),
             row_height: 60.,
             quick: Vec::new(),
@@ -299,7 +335,16 @@ impl Table {
         self
     }
 
-    pub fn selectable(mut self, bulk_actions: Vec<AnyElement>) -> Self {
+    /// `rows` is the page `first..` of a longer list whose keys (in display order) are
+    /// `all_keys`; selection, "Select all" and Shift+click ranges cover the whole list and a
+    /// pager is drawn below. Get the page with [`Tables::page_range`].
+    pub fn paged(mut self, all_keys: Vec<SharedString>, first: usize) -> Self {
+        self.all_keys = Some(all_keys);
+        self.first = first;
+        self
+    }
+
+    pub fn selectable(mut self, bulk_actions: Vec<BulkAction>) -> Self {
         self.selectable = true;
         self.bulk_actions = bulk_actions;
         self
@@ -366,40 +411,238 @@ fn checkbox(
         })
 }
 
-/// Compact button for the bulk bar. `danger` styles destructive actions.
-pub fn bulk_button(
+/// One entry of the bulk bar's "Bulk Actions" menu.
+pub struct BulkAction {
+    id: SharedString,
+    label: SharedString,
+    icon: &'static str,
+    danger: bool,
+    on_click: SharedClick,
+}
+
+/// Bulk menu entry. `danger` styles destructive actions (shown last, in red).
+pub fn bulk_action(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     icon: &'static str,
-    danger_style: bool,
+    danger: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let fg = if danger_style { danger() } else { text() };
-    div()
-        .id(id.into())
+) -> BulkAction {
+    BulkAction {
+        id: id.into(),
+        label: label.into(),
+        icon,
+        danger,
+        on_click: Rc::new(on_click),
+    }
+}
+
+/// "Bulk Actions" button and its menu: "Select all" first, then the table's actions,
+/// destructive ones last behind a divider.
+fn bulk_menu(
+    id: &'static str,
+    keys: Rc<Vec<SharedString>>,
+    actions: Vec<BulkAction>,
+    open: bool,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    let trigger = div()
+        .id(SharedString::from(format!("{id}-bulk")))
         .flex_none()
         .h(px(28.))
-        .px(px(10.))
+        .pl(px(10.))
+        .pr(px(8.))
         .flex()
         .items_center()
         .gap(px(6.))
         .rounded(px(7.))
-        .bg(if danger_style {
-            danger_soft()
-        } else {
-            panel_2()
-        })
+        .bg(if open { hover() } else { panel_2() })
         .border_1()
-        .border_color(border())
+        .border_color(if open { border_strong() } else { border() })
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
+        .text_color(text())
         .cursor_pointer()
         .hover(|s| s.bg(hover()))
-        .on_click(on_click)
-        .child(ico(icon, 13., fg))
-        .child(label.into())
-        .into_any_element()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _e, _w, cx| {
+            this.tables.bulk_menu = if this.tables.bulk_menu == Some(id) {
+                None
+            } else {
+                Some(id)
+            };
+            this.tables.menu = None;
+            cx.notify();
+        }))
+        .child(ico("list-checks", 13., accent()))
+        .child("Bulk Actions")
+        .child(ico(
+            if open { "chevron-up" } else { "chevron-down" },
+            12.,
+            muted(),
+        ));
+
+    let menu = open.then(|| {
+        let entity = cx.entity();
+        let item = |iid: SharedString,
+                    label: SharedString,
+                    icon: &'static str,
+                    fg: gpui::Rgba,
+                    icon_fg: gpui::Rgba,
+                    f: SharedClick| {
+            let entity = entity.clone();
+            div()
+                .id(iid)
+                .h(px(32.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .text_size(px(12.5))
+                .text_color(fg)
+                .cursor_pointer()
+                .hover(|s| s.bg(hover()))
+                .on_click(move |e, w, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.tables.bulk_menu = None;
+                        cx.notify();
+                    });
+                    f(e, w, cx)
+                })
+                .child(ico(icon, 14., icon_fg))
+                .child(label)
+        };
+        let n = keys.len();
+        let all = keys.clone();
+        let select_all: SharedClick = {
+            let entity = entity.clone();
+            Rc::new(move |_e, _w, cx| {
+                entity.update(cx, |this, cx| {
+                    this.tables.select_only(id, &all);
+                    cx.notify();
+                })
+            })
+        };
+        let mut list = div()
+            .w(px(230.))
+            .p(px(4.))
+            .rounded(px(10.))
+            .bg(popover())
+            .border_1()
+            .border_color(border_strong())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .font_family(UI_FONT)
+            .on_mouse_down_out(cx.listener(move |this, _e, _w, cx| {
+                if this.tables.bulk_menu == Some(id) {
+                    this.tables.bulk_menu = None;
+                    cx.notify();
+                }
+            }))
+            .child(item(
+                format!("{id}-bulk-all").into(),
+                format!("Select All Visible ({n})").into(),
+                "square-check",
+                text(),
+                accent(),
+                select_all,
+            ));
+        let (safe, risky): (Vec<_>, Vec<_>) = actions.into_iter().partition(|a| !a.danger);
+        if !safe.is_empty() {
+            list = list.child(div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(border()));
+        }
+        for a in safe {
+            list = list.child(item(a.id, a.label, a.icon, text(), muted(), a.on_click));
+        }
+        if !risky.is_empty() {
+            list = list.child(div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(border()));
+        }
+        for a in risky {
+            list = list.child(item(a.id, a.label, a.icon, danger(), danger(), a.on_click));
+        }
+        div().absolute().top(px(32.)).right(px(0.)).child(
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopRight)
+                    .offset(point(px(0.), px(0.)))
+                    .child(list),
+            )
+            .with_priority(3),
+        )
+    });
+
+    div().relative().flex_none().child(trigger).children(menu)
+}
+
+/// "1–50 of 742" and previous / next page buttons.
+fn pager(
+    id: &'static str,
+    first: usize,
+    shown: usize,
+    total: usize,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    let page = first / PAGE_SIZE;
+    let pages = total.div_ceil(PAGE_SIZE).max(1);
+    let nav = |nid: &'static str,
+               glyph: &'static str,
+               target: Option<usize>,
+               cx: &mut Context<NexDeskApp>| {
+        div()
+            .id(SharedString::from(format!("{id}-{nid}")))
+            .size(px(26.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(border())
+            .bg(panel_2())
+            .when_some(target, |d, p| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(hover()))
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.tables.set_page(id, p);
+                        cx.notify();
+                    }))
+            })
+            .child(ico(
+                glyph,
+                13.,
+                if target.is_some() { text() } else { dim() },
+            ))
+    };
+    div()
+        .h(px(44.))
+        .px_4()
+        .border_t_1()
+        .border_color(border())
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(12.))
+        .text_color(muted())
+        .child(div().flex_1().font_family(MONO_FONT).child(format!(
+            "{}–{} of {total}",
+            first + 1,
+            first + shown
+        )))
+        .child(nav("prev", "chevron-left", page.checked_sub(1), cx))
+        .child(
+            div()
+                .px(px(6.))
+                .font_family(MONO_FONT)
+                .text_color(text())
+                .child(format!("{} / {pages}", page + 1)),
+        )
+        .child(nav(
+            "next",
+            "chevron-right",
+            (page + 1 < pages).then_some(page + 1),
+            cx,
+        ))
 }
 
 /// One entry of the "Select" menu.
@@ -590,8 +833,13 @@ pub fn data_table(t: Table, tables: &Tables, cx: &mut Context<NexDeskApp>) -> im
         empty,
         row_height,
         quick,
+        all_keys,
+        first,
     } = t;
-    let keys: Vec<SharedString> = rows.iter().map(|r| r.key.clone()).collect();
+    let paged = all_keys.is_some();
+    let keys: Vec<SharedString> =
+        all_keys.unwrap_or_else(|| rows.iter().map(|r| r.key.clone()).collect());
+    let page_rows = rows.len();
     let keys_rc: Rc<Vec<SharedString>> = Rc::new(keys.clone());
     let n_picked = picked(tables, id, &keys).len();
     let all = !keys.is_empty() && n_picked == keys.len();
@@ -706,7 +954,13 @@ pub fn data_table(t: Table, tables: &Tables, cx: &mut Context<NexDeskApp>) -> im
                     .child("Click rows to add · Shift+click selects a range"),
             )
             .child(div().flex_1())
-            .children(bulk_actions)
+            .child(bulk_menu(
+                id,
+                keys_rc.clone(),
+                bulk_actions,
+                tables.bulk_menu == Some(id),
+                cx,
+            ))
     });
 
     // Body.
@@ -724,7 +978,8 @@ pub fn data_table(t: Table, tables: &Tables, cx: &mut Context<NexDeskApp>) -> im
                 .child(empty),
         );
     }
-    for (i, r) in rows.into_iter().enumerate() {
+    for (n, r) in rows.into_iter().enumerate() {
+        let i = first + n;
         let ticked = selectable && tables.is_selected(id, &r.key);
         let clickable = r.on_click.is_some() || selectable;
         // While rows are ticked (or with Shift / Ctrl held) a row click edits the
@@ -806,7 +1061,10 @@ pub fn data_table(t: Table, tables: &Tables, cx: &mut Context<NexDeskApp>) -> im
                     .flex_col()
                     .children(bulk_bar)
                     .child(head)
-                    .child(body),
+                    .child(body)
+                    .when(paged && keys.len() > PAGE_SIZE, |d| {
+                        d.child(pager(id, first, page_rows, keys.len(), cx))
+                    }),
             ),
     )
 }

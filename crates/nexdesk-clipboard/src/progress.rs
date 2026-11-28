@@ -23,6 +23,8 @@ pub struct Transfer {
     pub total: u64,
     pub done: u64,
     pub state: TransferState,
+    /// Held by the user (downloads only); resumes where it stopped.
+    pub paused: bool,
 }
 
 impl Transfer {
@@ -67,6 +69,7 @@ impl Transfers {
                 total,
                 done: 0,
                 state: TransferState::Running,
+                paused: false,
             });
             if i.list.len() > KEEP {
                 let drop = i.list.len() - KEEP;
@@ -109,11 +112,28 @@ impl Transfers {
         self.with(|i| match i.list.iter_mut().find(|t| t.id == id) {
             Some(t) if t.state == TransferState::Running => {
                 t.state = TransferState::Failed("cancelled".into());
+                t.paused = false;
                 i.cancelled.insert(id);
                 true
             }
             _ => false,
         })
+    }
+
+    /// Hold or continue download `id`. Uploads cannot be held: the remote computer reads
+    /// them and may give up while waiting. Returns false when nothing changed.
+    pub fn set_paused(&self, id: u64, on: bool) -> bool {
+        self.with(|i| match i.list.iter_mut().find(|t| t.id == id) {
+            Some(t) if t.state == TransferState::Running && !t.upload && t.paused != on => {
+                t.paused = on;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub fn is_paused(&self, id: u64) -> bool {
+        self.with(|i| i.list.iter().any(|t| t.id == id && t.paused))
     }
 
     pub fn is_cancelled(&self, id: u64) -> bool {
@@ -159,7 +179,11 @@ mod tests {
         assert!(t.take_notice().is_none());
         t.clear_finished();
         assert!(t.snapshot().is_empty());
+        let d = t.start("d.iso", false, 100);
+        assert!(t.set_paused(d, true) && t.is_paused(d) && !t.set_paused(d, true));
+        assert!(t.set_paused(d, false) && !t.is_paused(d));
         let c = t.start("c.iso", true, 100);
+        assert!(!t.set_paused(c, true), "uploads cannot be held");
         assert!(t.cancel(c) && t.is_cancelled(c) && !t.cancel(c));
         t.finish(c, Ok(()));
         assert_eq!(

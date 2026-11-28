@@ -19,6 +19,11 @@ macro_rules! icons {
 
 icons!(
     "connections",
+    "list-checks",
+    "square-check",
+    "download",
+    "check-check",
+    "chevron-left",
     "devices",
     "book",
     "sessions",

@@ -242,6 +242,15 @@ impl SessionManager {
         }
     }
 
+    /// The session-window program (also runs the pre-connection security check).
+    pub fn engine_path(&self) -> PathBuf {
+        self.inner
+            .lock()
+            .expect("session manager poisoned")
+            .engine_path
+            .clone()
+    }
+
     pub fn list(&self) -> Vec<(u64, Profile, SessionState)> {
         let g = self.inner.lock().expect("session manager poisoned");
         g.sessions

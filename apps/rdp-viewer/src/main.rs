@@ -1,5 +1,6 @@
 //! nexdesk: a Rust RDP desktop client (winit + softbuffer) built on IronRDP.
 mod app;
+mod check;
 mod chrome;
 mod diag;
 mod grab;
@@ -201,6 +202,15 @@ fn main() -> Result<()> {
         )
         .init();
 
+    // Pre-connection security check: no window, findings on stdout (used by the manager).
+    {
+        let mut a = std::env::args().skip(1);
+        if a.next().as_deref() == Some("--check") {
+            let target = a.next().context("--check needs host[:port]")?;
+            check::print(&target);
+            return Ok(());
+        }
+    }
     let Some(args) = parse_args()? else {
         return Ok(());
     };

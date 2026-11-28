@@ -123,11 +123,63 @@ impl NexDeskApp {
         cx.notify();
     }
 
-    /// Header sort menu: order the connections (cards and table) by `col`; the same column
-    /// again flips the direction.
-    pub fn sort_connections(&mut self, col: &'static str, cx: &mut Context<Self>) {
-        let cur = self.tables.sort("connections", None);
-        self.tables.toggle_sort("connections", col, cur);
+    /// Pre-connection security check of a saved connection: asks the server which security
+    /// it offers and inspects its certificate, without signing in (`nexdesk-rdp --check`).
+    pub fn check_security(&mut self, name: String, host: String, cx: &mut Context<Self>) {
+        self.sec_check = Some((name.clone(), host.clone(), None));
+        let exe = self.state.sessions.engine_path();
+        let task = cx.background_executor().spawn(async move {
+            let out = std::process::Command::new(exe)
+                .arg("--check")
+                .arg(host.trim())
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output();
+            match out {
+                Ok(o) => String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter_map(|l| {
+                        let mut it = l.splitn(3, '\t');
+                        Some((
+                            it.next()?.to_string(),
+                            it.next()?.to_string(),
+                            it.next().unwrap_or("").to_string(),
+                        ))
+                    })
+                    .take(40)
+                    .collect::<Vec<SecFinding>>(),
+                Err(e) => vec![("BAD".into(), "Check could not run".into(), e.to_string())],
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(c) = this.sec_check.as_mut().filter(|c| c.0 == name) {
+                    c.2 = Some(found);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Header sort menu: order the current screen's list by `col`; the same column again
+    /// flips the direction.
+    pub fn header_sort(&mut self, col: &'static str, cx: &mut Context<Self>) {
+        if let Some(spec) = super::sort_spec(self.nav.screen) {
+            let cur = self.tables.sort(spec.table, spec.default);
+            self.tables.toggle_sort(spec.table, col, cur);
+        }
+        self.sort_menu_open = false;
+        cx.notify();
+    }
+
+    /// Back to the screen's natural order.
+    pub fn header_sort_reset(&mut self, cx: &mut Context<Self>) {
+        if let Some(spec) = super::sort_spec(self.nav.screen) {
+            self.tables.reset_sort(spec.table);
+        }
         self.sort_menu_open = false;
         cx.notify();
     }

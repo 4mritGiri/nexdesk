@@ -11,7 +11,7 @@ use crate::{
     components::{
         card, stat_card,
         table::{
-            bulk_button, cell_actions, cell_meter, cell_status, cell_text, cell_title, data_table,
+            bulk_action, cell_actions, cell_meter, cell_status, cell_text, cell_title, data_table,
             picked, row_action, tint_pill, ActionKind, Column, Row, Table, TableSort, Tables,
             UI_FONT,
         },
@@ -182,9 +182,9 @@ pub fn devices_view(
     let bulk = vec![
         {
             let hosts = hosts.clone();
-            bulk_button(
+            bulk_action(
                 "dev-bulk-ping",
-                "Ping",
+                "Ping Selected",
                 "wifi",
                 false,
                 cx.listener(move |this, _e, _w, cx| {
@@ -198,7 +198,7 @@ pub fn devices_view(
         },
         {
             let hosts = hosts.clone();
-            bulk_button("dev-bulk-wake", "Wake-on-LAN", "power", false, cx.listener(move |this, _e, _w, cx| {
+            bulk_action("dev-bulk-wake", "Wake-on-LAN", "power", false, cx.listener(move |this, _e, _w, cx| {
                 let sent = hosts
                     .iter()
                     .filter(|h| nexdesk_core::discover::wake_on_lan(h).is_ok())
@@ -210,9 +210,9 @@ pub fn devices_view(
                 cx.notify();
             }))
         },
-        bulk_button(
+        bulk_action(
             "dev-bulk-copy",
-            "Copy addresses",
+            "Copy Addresses",
             "copy",
             false,
             cx.listener(move |this, _e, _w, cx| {

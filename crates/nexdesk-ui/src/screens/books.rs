@@ -248,6 +248,7 @@ fn host_row(
 pub fn books_view(
     books: &AddressBooks,
     sel: Option<usize>,
+    sort: Option<crate::components::table::TableSort>,
     profiles: &[Profile],
     saved: &HashSet<String>,
     book_input: Entity<TextInput>,
@@ -372,7 +373,7 @@ pub fn books_view(
             .find(|b| b.members.iter().any(|m| m == name))
             .map(|b| b.name.clone())
     };
-    let shown: Vec<(usize, &Profile)> = match book {
+    let mut shown: Vec<(usize, &Profile)> = match book {
         None => profiles.iter().enumerate().collect(),
         Some(b) => profiles
             .iter()
@@ -380,6 +381,16 @@ pub fn books_view(
             .filter(|(_, p)| b.members.iter().any(|m| m == &p.name))
             .collect(),
     };
+    if let Some(s) = sort {
+        let lc = |x: &str| x.trim().to_lowercase();
+        shown.sort_by(|(_, a), (_, b)| {
+            s.apply(match s.col {
+                "host" => lc(&a.host).cmp(&lc(&b.host)),
+                "user" => lc(&a.user).cmp(&lc(&b.user)),
+                _ => lc(&a.name).cmp(&lc(&b.name)),
+            })
+        });
+    }
     let title = book.map_or("All Contacts".to_string(), |b| b.name.clone());
     let subtitle = match book {
         None => format!("{} saved connections", shown.len()),
