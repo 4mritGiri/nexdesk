@@ -49,6 +49,10 @@ pub enum UserEvent {
     CloseSession(u64),
     /// Files chosen in the "Send files" picker for session `id`.
     PickedFiles(u64, Vec<PathBuf>),
+    /// The manager's Focus button: show the tab of this connection (reply: found or not).
+    FocusProfile(String, Sender<bool>),
+    /// Time for the next reconnect attempt of session `id` (after a dropped connection).
+    Reconnect(u64),
 }
 
 /// Per-session live data for the bar, the security card and the transfer panel.
@@ -70,6 +74,10 @@ struct Live {
     card_until: Option<Instant>,
     /// Newest transfer already seen (a newer running one opens the panel).
     seen_transfer: u64,
+    /// Transfers running at the last tick (for the "finished" message).
+    was_running: Vec<u64>,
+    /// Preview sequence number published for the manager's Sessions screen.
+    seq: u64,
 }
 
 impl Default for Live {
@@ -88,6 +96,8 @@ impl Default for Live {
             quality: String::new(),
             card_until: None,
             seen_transfer: 0,
+            was_running: Vec::new(),
+            seq: 0,
         }
     }
 }
@@ -196,6 +206,8 @@ struct Parked {
     stage: String,
     stage_at: Instant,
     live: Live,
+    spec: Option<Arc<Spec>>,
+    retry: u32,
 }
 
 pub struct App {
@@ -268,6 +280,12 @@ pub struct App {
     clip_sync: bool,
     /// A press closed the menu or hit an overlay card: its release is not for the remote.
     swallow_release: bool,
+    /// Next time the live stats and previews are written for the manager.
+    publish_at: Instant,
+    /// What the visible session was started with, to reconnect after a dropped connection.
+    spec: Option<Arc<Spec>>,
+    /// Reconnect attempt in progress (0 = none).
+    retry: u32,
 }
 
 impl App {
@@ -335,6 +353,9 @@ impl App {
             card_close_hot: false,
             clip_sync: true,
             swallow_release: false,
+            publish_at: Instant::now(),
+            spec: None,
+            retry: 0,
         }
     }
 
@@ -372,6 +393,8 @@ impl App {
         swap(&mut self.stage, &mut p.stage);
         swap(&mut self.stage_at, &mut p.stage_at);
         swap(&mut self.live, &mut p.live);
+        swap(&mut self.spec, &mut p.spec);
+        swap(&mut self.retry, &mut p.retry);
         self.files_scroll = 0;
         // Only the visible tab forwards local clipboard changes to its server (if sync is on).
         if let Some(a) = &p.clip_active {
@@ -492,6 +515,8 @@ impl App {
             stage: String::new(),
             stage_at: Instant::now(),
             live: Live::new(spec, started.traffic, started.rtt),
+            spec: Some(Arc::new(spec.clone())),
+            retry: 0,
         };
         if self.order.is_empty() {
             self.swap_with(&mut p); // p now holds the empty placeholder; dropped
@@ -516,6 +541,7 @@ impl App {
     /// When it was the last one the window closes.
     fn close_current(&mut self, el: &ActiveEventLoop, prefer: Option<u64>) {
         let id = self.cur_id;
+        nexdesk_core::live::remove(&self.log_profile);
         if let Some(m) = self.modal.take() {
             if let Some(r) = m.reply {
                 let _ = r.send(false);
@@ -819,6 +845,23 @@ impl App {
         self.show_toast("Sent Ctrl+Alt+Del");
     }
 
+    /// Lock the remote computer: Win+L as scancodes (the local desktop never sees it).
+    fn send_win_l(&mut self) {
+        if self.toolbar.paused {
+            self.show_toast("Resume first to lock the remote computer");
+            return;
+        }
+        self.release_all_keys();
+        let (win, l) = (Scancode::from_u16(0xE05B), Scancode::from_u16(0x26));
+        self.send_ops([
+            Operation::KeyPressed(win),
+            Operation::KeyPressed(l),
+            Operation::KeyReleased(l),
+            Operation::KeyReleased(win),
+        ]);
+        self.show_toast("Sent Win+L: the remote computer locks");
+    }
+
     fn screenshot(&mut self) {
         let Some(f) = self.shown() else {
             self.show_toast("Nothing to capture yet");
@@ -1027,7 +1070,7 @@ impl App {
 
     /// Where the remote picture starts (below the docked header).
     fn content_top(&self) -> i32 {
-        self.header_h() as i32
+        self.header_h()
     }
 
     fn card_visible(&self) -> bool {
@@ -1072,6 +1115,44 @@ impl App {
             PanelHit::None
         };
         (on_card, on_close, panel)
+    }
+
+    /// Write each session's stats and a preview of its screen (see `nexdesk_core::live`).
+    fn publish_live(&mut self, now: Instant) {
+        fn one(live: &mut Live, profile: &str, frame: Option<&Frame>, sample: bool, now: Instant) {
+            if profile.is_empty() {
+                return;
+            }
+            if sample {
+                live.sample(now);
+            }
+            let st = live.stats.unwrap_or_default();
+            let thumb = frame.and_then(|f| nexdesk_core::live::thumbnail(&f.buf, f.w, f.h));
+            live.seq += u64::from(thumb.is_some());
+            let (tw, th) = thumb.as_ref().map_or((0, 0), |t| (t.1, t.2));
+            nexdesk_core::live::publish(
+                profile,
+                &nexdesk_core::live::LiveStats {
+                    fps: st.fps,
+                    rtt_ms: st.rtt_ms,
+                    down_bps: st.down_bps,
+                    up_bps: st.up_bps,
+                    secure: live.secure,
+                    security: live.security_line.clone(),
+                    seq: live.seq,
+                    thumb_w: tw,
+                    thumb_h: th,
+                },
+                thumb.as_ref().map(|t| t.0.as_slice()),
+            );
+        }
+        if self.has_session(self.cur_id) {
+            let frame = self.frozen.as_ref().or(self.frame.as_ref());
+            one(&mut self.live, &self.log_profile, frame, false, now);
+        }
+        for p in &mut self.parked {
+            one(&mut p.live, &p.log_profile, p.frame.as_ref(), true, now);
+        }
     }
 
     fn win_w(&self) -> i32 {
@@ -1147,6 +1228,77 @@ impl App {
         }
     }
 
+    /// The visible session's connection dropped with `msg`. If it had been connected (or is
+    /// already being reconnected) and the cause is not a rejected sign-in, try again after a
+    /// growing pause instead of showing the error. Returns false when giving up.
+    fn schedule_reconnect(&mut self, msg: &str) -> bool {
+        if !(self.connected_logged || self.retry > 0) || !reconnectable(msg) {
+            return false;
+        }
+        let Some(delay) = RECONNECT_DELAYS.get(self.retry as usize).copied() else {
+            return false;
+        };
+        self.retry += 1;
+        self.frame = None;
+        self.frozen = None;
+        self.modal = None;
+        self.stage = format!(
+            "Connection lost. Reconnecting in {delay} s (attempt {} of {})",
+            self.retry,
+            RECONNECT_DELAYS.len()
+        );
+        self.stage_at = Instant::now();
+        nexdesk_core::logs::connection(
+            nexdesk_core::logs::Level::Warn,
+            "Reconnecting",
+            &self.log_profile,
+            &self.toolbar.title,
+            &self.log_user,
+            &format!("attempt {} in {delay} s", self.retry),
+        );
+        let (proxy, id) = (self.proxy.clone(), self.cur_id);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(delay));
+            let _ = proxy.send_event(UserEvent::Reconnect(id));
+        });
+        self.sync_tabs();
+        self.redraw();
+        true
+    }
+
+    /// Start a new engine for the visible session (same id, same settings).
+    fn reconnect_now(&mut self, el: &ActiveEventLoop) {
+        let Some(spec) = self.spec.clone().filter(|_| self.retry > 0) else {
+            return;
+        };
+        self.stage = "Reconnecting".into();
+        self.stage_at = Instant::now();
+        match crate::session::start(self.cur_id, &spec, self.proxy.clone()) {
+            Ok(started) => {
+                let _ = self.input_tx.send(RdpInputEvent::Close);
+                self.input_tx = started.input_tx;
+                self.db = Database::new();
+                self.clipboard = started.clip;
+                started
+                    .clip_active
+                    .store(self.clip_sync && !self.bg, Ordering::Relaxed);
+                self.clip_active = Some(started.clip_active);
+                self.live.traffic = Some(started.traffic);
+                self.live.rtt = Some(started.rtt);
+                self.live.last = (0, 0);
+            }
+            Err(e) => {
+                let msg = format!("cannot reconnect: {e:#}");
+                if !self.schedule_reconnect(&msg) {
+                    self.failure = Some(msg.clone());
+                    self.show_error(el, "Connection lost", &msg);
+                }
+                return;
+            }
+        }
+        self.redraw();
+    }
+
     fn show_error(&mut self, el: &ActiveEventLoop, heading: &str, msg: &str) {
         if self.window.is_none() {
             el.exit();
@@ -1171,6 +1323,23 @@ impl App {
     /// "+": new connections are chosen in the NexDesk manager and open here as tabs.
     /// If the manager is already open, ask it to come to the front; otherwise start it.
     /// This window stays as it is.
+    /// Open the saved connection `name` as a new tab: the manager asks for the password (or
+    /// takes it from the vault) and hands the session to this window.
+    fn open_saved(&mut self, name: &str) {
+        if crate::ipc::connect_via_manager(name) {
+            self.show_toast(format!("Opening {name}…"));
+        } else if let Some(m) = manager_exe() {
+            let _ = std::process::Command::new(m)
+                .arg("--connect")
+                .arg(name)
+                .spawn();
+            self.show_toast(format!("Opening {name}…"));
+        } else {
+            self.show_toast("Open the NexDesk window to start another connection");
+        }
+        self.release_all_keys();
+    }
+
     fn new_tab_hint(&mut self) {
         if !crate::ipc::focus_manager() {
             let name = if cfg!(windows) {
@@ -1193,6 +1362,9 @@ impl App {
     fn bar_action(&mut self, hit: BarHit, el: &ActiveEventLoop) {
         if !matches!(hit, BarHit::Menu | BarHit::MenuBody | BarHit::Bar) {
             self.toolbar.menu_open = false;
+        }
+        if !matches!(hit, BarHit::NewTab | BarHit::MenuBody | BarHit::Bar) {
+            self.toolbar.hosts_open = false;
         }
         match hit {
             BarHit::Menu => self.toolbar.menu_open = !self.toolbar.menu_open,
@@ -1240,6 +1412,7 @@ impl App {
             }
             BarHit::Close => self.close_session(el),
             BarHit::Cad => self.send_cad(),
+            BarHit::LockRemote => self.send_win_l(),
             BarHit::Shot => self.screenshot(),
             BarHit::Scale => {
                 self.toolbar.actual = !self.toolbar.actual;
@@ -1262,7 +1435,22 @@ impl App {
                 }
                 return;
             }
-            BarHit::NewTab => self.new_tab_hint(),
+            BarHit::NewTab => {
+                self.toolbar.hosts_open = !self.toolbar.hosts_open;
+                if self.toolbar.hosts_open {
+                    self.toolbar.hosts = saved_hosts();
+                }
+            }
+            BarHit::Host(i) => {
+                self.toolbar.hosts_open = false;
+                if let Some((name, _)) = self.toolbar.hosts.get(i).cloned() {
+                    self.open_saved(&name);
+                }
+            }
+            BarHit::MoreHosts => {
+                self.toolbar.hosts_open = false;
+                self.new_tab_hint();
+            }
             _ => {}
         }
         self.redraw();
@@ -1297,6 +1485,34 @@ impl App {
             )
         });
         let (card_close_hot, content_top) = (self.card_close_hot, self.content_top());
+        // Hidden-state progress: a 2 px strip along the top while files move and neither the
+        // panel nor the bar shows the progress.
+        let strip = (!self.files_open && !self.bar_visible())
+            .then(|| self.transfers())
+            .and_then(|list| {
+                let run: Vec<_> = list
+                    .iter()
+                    .filter(|t| t.state == nexdesk_clipboard::TransferState::Running)
+                    .collect();
+                if run.is_empty() {
+                    return None;
+                }
+                let (done, total) = run.iter().fold((0u64, 0u64), |(d, t), x| {
+                    (d + x.done.min(x.total), t + x.total)
+                });
+                Some(if total == 0 {
+                    0.0
+                } else {
+                    done as f64 / total as f64
+                })
+            });
+        // Messages sit in the top-right corner, under the security card when it is shown.
+        let toast_top = content_top
+            + if card.is_some() {
+                chrome::security_geom(1, 0, self.ui_scale()).0.h + 22 * self.ui_scale()
+            } else {
+                0
+            };
         let u = self.ui_scale();
         let hover = self.bar_hit();
         let modal_hover = self.modal_hit();
@@ -1398,11 +1614,22 @@ impl App {
             if let Some(g) = &panel {
                 chrome::draw_panel(&mut c, g, &transfers, files_scroll, files_hover, u);
             }
+            if let Some(f) = strip {
+                let ww = size.width as i32;
+                c.rect(0, content_top, ww, 2 * u, 0x0033_4155);
+                c.rect(
+                    0,
+                    content_top,
+                    ((f64::from(ww) * f) as i32).max(6 * u),
+                    2 * u,
+                    ui::ACCENT_HI,
+                );
+            }
             if show_bar {
                 self.toolbar.draw(&mut c, u, hover);
             }
             if let Some(t) = &self.toast {
-                t.draw(&mut c, u);
+                t.draw(&mut c, u, toast_top);
             }
             if let Some(m) = &self.modal {
                 m.draw(&mut c, u, modal_hover);
@@ -1529,6 +1756,29 @@ impl App {
                 height,
             } => {
                 self.live.frames += 1;
+                if self.retry > 0 {
+                    self.retry = 0;
+                    nexdesk_core::logs::connection(
+                        nexdesk_core::logs::Level::Info,
+                        "Reconnected",
+                        &self.log_profile,
+                        &self.toolbar.title,
+                        &self.log_user,
+                        "",
+                    );
+                    if !self.bg {
+                        self.show_toast("Reconnected");
+                    }
+                    // the new session starts at the saved size; follow the window again
+                    if let (true, Some(w)) = (self.dynamic_resize, &self.window) {
+                        let sz = w.inner_size();
+                        let h = sz.height.saturating_sub(self.header_h() as u32).min(8192) as u16;
+                        let wd = (sz.width.min(8192) & !1) as u16;
+                        self.pending_resize =
+                            Some((Instant::now() + Duration::from_millis(500), wd, h));
+                    }
+                    self.sync_tabs();
+                }
                 if !self.connected_logged {
                     self.live.card_until = Some(Instant::now() + Duration::from_secs(8));
                     self.connected_logged = true;
@@ -1611,6 +1861,9 @@ impl App {
                     &self.log_user,
                     &msg,
                 );
+                if self.schedule_reconnect(&msg) {
+                    return;
+                }
                 self.failure = Some(msg.clone());
                 self.show_error(el, "Connection failed", &msg);
             }
@@ -1641,6 +1894,9 @@ impl App {
                             &self.log_user,
                             &msg,
                         );
+                        if self.schedule_reconnect(&msg) {
+                            return;
+                        }
                         self.failure = Some(msg.clone());
                         self.show_error(el, "Session ended", &msg);
                         return;
@@ -1729,6 +1985,31 @@ impl ApplicationHandler<UserEvent> for App {
                 let _ = ack.send(r);
             }
             UserEvent::CloseSession(id) => self.close_tab(el, id),
+            UserEvent::Reconnect(id) => {
+                self.with_session(el, id, |s, el| s.reconnect_now(el));
+            }
+            UserEvent::FocusProfile(name, reply) => {
+                let id = if self.log_profile == name && self.has_session(self.cur_id) {
+                    Some(self.cur_id)
+                } else {
+                    self.parked
+                        .iter()
+                        .find(|p| p.log_profile == name)
+                        .map(|p| p.id)
+                };
+                let _ = reply.send(id.is_some());
+                if let Some(id) = id {
+                    self.switch_to(id);
+                    if let Some(w) = &self.window {
+                        w.set_minimized(false);
+                        w.focus_window();
+                    }
+                    // Same banner as on connect: the bar with live stats, and the security card.
+                    self.toolbar.touch();
+                    self.live.card_until = Some(Instant::now() + Duration::from_secs(6));
+                    self.redraw();
+                }
+            }
             UserEvent::CertPrompt(id, info, reply) => {
                 if !self.has_session(id) {
                     let _ = reply.send(false);
@@ -1904,10 +2185,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 // A click outside the open menu closes it (and goes nowhere else).
                 if state == ElementState::Pressed
-                    && self.toolbar.menu_open
+                    && (self.toolbar.menu_open || self.toolbar.hosts_open)
                     && self.bar_hit() == BarHit::None
                 {
                     self.toolbar.menu_open = false;
+                    self.toolbar.hosts_open = false;
                     self.swallow_release = true;
                     self.redraw();
                     return;
@@ -1934,18 +2216,19 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
-                if button == MouseButton::Left && state == ElementState::Released {
-                    if self.toolbar.end_drag(self.win_w(), self.ui_scale()) {
-                        self.toolbar.save_place();
-                        self.toolbar.touch();
-                        self.show_toast(format!(
-                            "Toolbar moved to the {}",
-                            self.toolbar.place_name()
-                        ));
-                        self.update_cursor();
-                        self.redraw();
-                        return;
-                    }
+                if button == MouseButton::Left
+                    && state == ElementState::Released
+                    && self.toolbar.end_drag(self.win_w(), self.ui_scale())
+                {
+                    self.toolbar.save_place();
+                    self.toolbar.touch();
+                    self.show_toast(format!(
+                        "Toolbar moved to the {}",
+                        self.toolbar.place_name()
+                    ));
+                    self.update_cursor();
+                    self.redraw();
+                    return;
                 }
                 if state == ElementState::Pressed && button == MouseButton::Left {
                     if let (Some(dir), Some(w)) = (self.resize_edge(), self.window.as_ref()) {
@@ -2067,6 +2350,10 @@ impl ApplicationHandler<UserEvent> for App {
     /// Give the keyboard back while the window and display still exist. Tearing the
     /// grab down after winit has closed the display is what crashed on close.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        nexdesk_core::live::remove(&self.log_profile);
+        for p in &self.parked {
+            nexdesk_core::live::remove(&p.log_profile);
+        }
         if let Some(w) = self.window.clone() {
             self.grab.set(&w, false);
         }
@@ -2150,6 +2437,11 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw();
             }
         }
+        // Live stats and previews for the manager's Sessions screen, every 2 s.
+        if now >= self.publish_at {
+            self.publish_at = now + Duration::from_secs(2);
+            self.publish_live(now);
+        }
         // Security card expiry.
         if self.live.card_until.is_some_and(|t| now >= t) {
             self.live.card_until = None;
@@ -2158,7 +2450,9 @@ impl ApplicationHandler<UserEvent> for App {
         // File transfers: messages from the engine, auto-open on a new transfer, progress ticks.
         let mut transfer_tick = None;
         if let Some(clip) = self.clipboard.clone() {
-            if let Some(msg) = clip.transfers().take_notice() {
+            let notice = clip.transfers().take_notice();
+            let had_notice = notice.is_some();
+            if let Some(msg) = notice {
                 self.show_toast(msg);
             }
             let list = clip.transfers().snapshot();
@@ -2172,14 +2466,30 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            if self.files_open
-                && list
-                    .iter()
-                    .any(|t| t.state == nexdesk_clipboard::TransferState::Running)
-            {
+            let running: Vec<u64> = list
+                .iter()
+                .filter(|t| t.state == nexdesk_clipboard::TransferState::Running)
+                .map(|t| t.id)
+                .collect();
+            if !running.is_empty() {
+                // panel, or the 2 px strip while the panel and the bar are hidden
                 transfer_tick = Some(now + Duration::from_millis(250));
                 self.redraw();
+            } else if !self.live.was_running.is_empty() {
+                self.redraw(); // remove the strip
+                if !self.files_open && !had_notice {
+                    let failed = list.iter().any(|t| {
+                        self.live.was_running.contains(&t.id)
+                            && matches!(t.state, nexdesk_clipboard::TransferState::Failed(_))
+                    });
+                    self.show_toast(if failed {
+                        "File transfer failed: open Files for details"
+                    } else {
+                        "File transfer finished"
+                    });
+                }
             }
+            self.live.was_running = running;
         }
         // Repaint when the connection bar appears/disappears (auto-hide timer expiry).
         let bar_now = self.bar_visible();
@@ -2198,6 +2508,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.bar_visible().then_some(stats_due),
             self.live.card_until,
             transfer_tick,
+            Some(self.publish_at),
         ];
         match deadlines.into_iter().flatten().min() {
             Some(d) => {
@@ -2206,4 +2517,47 @@ impl ApplicationHandler<UserEvent> for App {
             None => el.set_control_flow(ControlFlow::Wait),
         }
     }
+}
+
+/// Saved connections as (name, address), for the "+" quick-connect list.
+fn saved_hosts() -> Vec<(String, String)> {
+    nexdesk_core::profiles::default_store_dir()
+        .map(|d| nexdesk_core::profiles::Store::new(d).list())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (p.name, p.host))
+        .collect()
+}
+
+/// The manager program next to this one.
+fn manager_exe() -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "nexdesk.exe"
+    } else {
+        "nexdesk"
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(name)))
+        .filter(|m| m.is_file())
+}
+
+/// Pauses before each reconnect attempt after a dropped connection.
+const RECONNECT_DELAYS: [u64; 6] = [2, 4, 8, 15, 30, 30];
+
+/// A dropped connection worth retrying: not a rejected sign-in or a session taken over by
+/// someone else (retrying those would only lock the account or kick the other person out).
+fn reconnectable(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    ![
+        "credssp",
+        "logon",
+        "credential",
+        "access denied",
+        "0xc000006d",
+        "another user connected",
+        "certificate",
+    ]
+    .iter()
+    .any(|k| m.contains(k))
 }

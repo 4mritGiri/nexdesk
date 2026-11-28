@@ -24,6 +24,7 @@ pub enum Icon {
     Fit,
     ArrowDown,
     ArrowUp,
+    Lock,
 }
 
 struct Pen<'c, 'b> {
@@ -212,6 +213,18 @@ pub fn draw(c: &mut Canvas, icon: Icon, cx: i32, cy: i32, size: f32, color: u32)
         Icon::ArrowUp => {
             p.line(&[(12.0, 20.0), (12.0, 4.0)]);
             p.line(&[(6.0, 10.0), (12.0, 4.0), (18.0, 10.0)]);
+        }
+        Icon::Lock => {
+            p.rrect(5.0, 11.0, 19.0, 21.0, 2.0);
+            let mut arc = Vec::new();
+            for i in 0..=12 {
+                let a = (180.0f32 + 15.0 * i as f32).to_radians();
+                arc.push((12.0 + 4.0 * a.cos(), 7.5 + 4.0 * a.sin()));
+            }
+            let mut path = vec![(8.0, 11.0)];
+            path.extend(arc);
+            path.push((16.0, 11.0));
+            p.line(&path);
         }
         Icon::Fit => {
             p.rrect(3.0, 5.0, 21.0, 19.0, 2.0);

@@ -79,7 +79,12 @@ icons!(
     "eye-off",
     "tooltip-arrow",
     "chevron-up",
-    "sort"
+    "sort",
+    "star",
+    "star-fill",
+    "more-vertical",
+    "lock-open",
+    "arrow-up-right"
 );
 
 impl AssetSource for Assets {

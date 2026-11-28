@@ -111,6 +111,8 @@ impl NexDeskApp {
         if self.confirm_dialog.is_some() {
             // Esc on a destructive alert always cancels.
             self.confirm_dialog = None;
+        } else if self.book_picker {
+            self.book_picker = false;
         } else if self.files_request.is_some() {
             self.answer_files(false);
         } else if self.agent_request.is_some() {
@@ -288,6 +290,13 @@ impl NexDeskApp {
             dynamic_resize: ed.dynamic_resize,
             require_nla: ed.require_nla,
             zero_trust: ed.zero_trust,
+            // Not edited in the dialog: keep the star of the connection being edited.
+            favorite: ed.original.as_ref().is_some_and(|n| {
+                self.state
+                    .profiles
+                    .iter()
+                    .any(|p| &p.name == n && p.favorite)
+            }),
         };
         profile.validate().map_err(str::to_string)?;
         if file_stem_for(&profile.name).is_none() {
@@ -428,6 +437,41 @@ impl NexDeskApp {
     }
 
     /// Delete the selected connection after the user confirms in an alert.
+    /// Star or unstar connection `index` (saved in its `.rdp` file).
+    pub fn toggle_favorite(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(mut p) = self.state.profiles.get(index).cloned() else {
+            return;
+        };
+        p.favorite = !p.favorite;
+        let result = match self.state.store.as_ref() {
+            Some(store) => store
+                .save(&p)
+                .map(|_| store.list())
+                .map_err(|e| e.to_string()),
+            None => Err("No config directory available".to_string()),
+        };
+        match result {
+            Ok(list) => {
+                // Keep the same connection selected after the reload.
+                let selected = self
+                    .selected_profile
+                    .and_then(|i| self.state.profiles.get(i))
+                    .map(|s| s.name.clone());
+                self.state.profiles = list;
+                self.selected_profile =
+                    selected.and_then(|n| self.state.profiles.iter().position(|x| x.name == n));
+                self.state.selected = self.selected_profile;
+                self.state.status = if p.favorite {
+                    format!("Starred \"{}\"", p.name)
+                } else {
+                    format!("Removed the star from \"{}\"", p.name)
+                };
+            }
+            Err(e) => self.state.status = format!("Could not save: {e}"),
+        }
+        cx.notify();
+    }
+
     pub fn delete_selected(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(profile) = self
             .selected_profile

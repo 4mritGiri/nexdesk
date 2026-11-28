@@ -4954,10 +4954,12 @@ version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "image",
  "nexdesk-core",
  "nexdesk-network",
  "nexdesk-peer",
  "nexdesk-session",
+ "smallvec",
 ]
 
 [[package]]

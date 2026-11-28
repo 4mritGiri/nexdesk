@@ -477,6 +477,8 @@ pub enum BarHit {
     Shot,
     /// Toggle fit-to-window / 1:1.
     Scale,
+    /// Menu: lock the remote computer (Win+L).
+    LockRemote,
     /// Freeze the view and block input.
     Pause,
     /// Full-screen toggle in the tools (the green light does the same).
@@ -497,6 +499,10 @@ pub enum BarHit {
     Security,
     /// Inside the open menu, but not on a clickable row.
     MenuBody,
+    /// Quick-connect list ("+"): saved connection `i`.
+    Host(usize),
+    /// Quick-connect list: "All connections…" (opens the manager).
+    MoreHosts,
     /// Session tab `i`, its close button, and the "+" button.
     Tab(usize),
     TabClose(usize),
@@ -589,6 +595,9 @@ pub struct Toolbar {
     /// Short security summary of the visible session, e.g. "TLS · NLA".
     pub security: String,
     pub stats: Option<Stats>,
+    /// The "+" quick-connect list is open, with these saved connections (name, address).
+    pub hosts_open: bool,
+    pub hosts: Vec<(String, String)>,
 }
 
 const HIDE_AFTER: Duration = Duration::from_millis(1800);
@@ -623,6 +632,8 @@ impl Toolbar {
             quality: String::new(),
             security: String::new(),
             stats: None,
+            hosts_open: false,
+            hosts: Vec::new(),
         }
     }
 
@@ -954,6 +965,13 @@ impl Toolbar {
                 },
                 right: String::new(),
             },
+            MenuRow::Item {
+                hit: BarHit::LockRemote,
+                icon: Icon::Lock,
+                tint: DIM,
+                label: "Lock remote computer".into(),
+                right: "Win+L".into(),
+            },
         ];
         if !self.docked {
             v.push(MenuRow::Item {
@@ -987,7 +1005,7 @@ impl Toolbar {
     }
 
     /// Menu box (x, y, w, h) and each row's top and height.
-    fn menu_layout(&self, win_w: i32, u: i32) -> ((i32, i32, i32, i32), Vec<(MenuRow, i32, i32)>) {
+    fn menu_layout(&self, win_w: i32, u: i32) -> (Bounds, Vec<(MenuRow, i32, i32)>) {
         let (_, by, _, bh) = self.rect(win_w, u);
         let anchor = self
             .buttons(win_w, u)
@@ -1014,8 +1032,42 @@ impl Toolbar {
         ((x, y, w, total), placed)
     }
 
+    /// Quick-connect list box (x, y, w, h), its row height and first row top.
+    fn hosts_layout(&self, win_w: i32, u: i32) -> (Bounds, i32, i32) {
+        let (_, by, _, bh) = self.rect(win_w, u);
+        let (_, plus_x) = self.tab_layout(win_w, u);
+        let rows = self.hosts.len().min(12) as i32 + 1; // + "All connections…"
+        let (row_h, head) = (32 * u, 30 * u);
+        let w = 260 * u;
+        let h = head + rows * row_h + 8 * u;
+        let x = (plus_x - 20 * u).clamp(4 * u, (win_w - w - 4 * u).max(4 * u));
+        let y = if !self.docked && self.edge == BarEdge::Bottom {
+            by - 6 * u - h
+        } else {
+            by + bh + 6 * u
+        };
+        ((x, y, w, h), row_h, y + head)
+    }
+
     pub fn hit(&self, win_w: i32, u: i32, px: f64, py: f64) -> BarHit {
         let (pxi, pyi) = (px as i32, py as i32);
+        if self.hosts_open {
+            let ((hx, hy, hw, hh), row_h, first) = self.hosts_layout(win_w, u);
+            if pxi >= hx && pxi < hx + hw && pyi >= hy && pyi < hy + hh {
+                if pyi >= first {
+                    let i = ((pyi - first) / row_h) as usize;
+                    let shown = self.hosts.len().min(12);
+                    return if i < shown {
+                        BarHit::Host(i)
+                    } else if i == shown {
+                        BarHit::MoreHosts
+                    } else {
+                        BarHit::MenuBody
+                    };
+                }
+                return BarHit::MenuBody;
+            }
+        }
         if self.menu_open {
             let ((mx, my, mw, mh), rows) = self.menu_layout(win_w, u);
             if pxi >= mx && pxi < mx + mw && pyi >= my && pyi < my + mh {
@@ -1076,7 +1128,7 @@ impl Toolbar {
                 }
             }
             BarHit::TabClose(_) => "Close tab",
-            BarHit::NewTab => "New connection: pick one in the NexDesk window",
+            BarHit::NewTab => "Open another connection",
             _ => return None,
         })
     }
@@ -1101,9 +1153,9 @@ impl Toolbar {
             match hit {
                 BarHit::Close | BarHit::Minimize | BarHit::Restore => {
                     let (col, glyph_col) = match hit {
-                        BarHit::Close => (RED, 0x00_5c_10_0c),
-                        BarHit::Minimize => (YELLOW, 0x00_6b_4b_00),
-                        _ => (GREEN, 0x00_0b_55_16),
+                        BarHit::Close => (RED, 0x005c_100c),
+                        BarHit::Minimize => (YELLOW, 0x006b_4b00),
+                        _ => (GREEN, 0x000b_5516),
                     };
                     c.ring(cx as f32, cy as f32, 6.0 * uf, 0.0, col);
                     if hot {
@@ -1180,13 +1232,7 @@ impl Toolbar {
                     } else if hot {
                         c.rrect(cx - s / 2, cy - s / 2, s, s, 7 * u, BAR_HOVER);
                     }
-                    let col = if on {
-                        FG
-                    } else if hot {
-                        FG
-                    } else {
-                        DIM
-                    };
+                    let col = if on || hot { FG } else { DIM };
                     let icon = match hit {
                         BarHit::Shot => Icon::Camera,
                         BarHit::Files => Icon::Files,
@@ -1295,7 +1341,7 @@ impl Toolbar {
         // Tooltip on the open side of the bar (below it at the top, above it at the bottom).
         if let Some(tip) = self
             .tip(hover)
-            .filter(|_| !self.is_dragging() && !self.menu_open)
+            .filter(|_| !self.is_dragging() && !self.menu_open && !self.hosts_open)
         {
             let anchor =
                 buttons
@@ -1325,6 +1371,87 @@ impl Toolbar {
 
         if self.menu_open {
             self.draw_menu(c, u, hover);
+        }
+        if self.hosts_open {
+            self.draw_hosts(c, u, hover);
+        }
+    }
+
+    fn draw_hosts(&self, c: &mut Canvas, u: i32, hover: BarHit) {
+        let uf = u as f32;
+        let ((x, y, w, h), row_h, first) = self.hosts_layout(c.w as i32, u);
+        c.rrect(x - u, y - u, w + 2 * u, h + 2 * u, 13 * u, EDGE);
+        c.rrect(x, y, w, h, 12 * u, 0x00_16_1c_27);
+        c.text_px(
+            x + 16 * u,
+            y + 18 * u,
+            "OPEN HOST IN NEW TAB",
+            10.5 * uf,
+            DIM,
+            false,
+        );
+        let shown = self.hosts.len().min(12);
+        for (i, (name, host)) in self.hosts.iter().take(shown).enumerate() {
+            let ry = first + i as i32 * row_h;
+            if hover == BarHit::Host(i) {
+                c.rrect(
+                    x + 6 * u,
+                    ry + 2 * u,
+                    w - 12 * u,
+                    row_h - 4 * u,
+                    7 * u,
+                    BAR_HOVER,
+                );
+            }
+            let hw = width_px(host, 11.0 * uf, true);
+            let name = fit_px(name, w - 44 * u - hw, 13.0 * uf, false);
+            c.text_px(x + 16 * u, ry + row_h / 2, &name, 13.0 * uf, FG, false);
+            c.text_px(
+                x + w - 16 * u - hw,
+                ry + row_h / 2,
+                host,
+                11.0 * uf,
+                DIM,
+                true,
+            );
+        }
+        let ry = first + shown as i32 * row_h;
+        if hover == BarHit::MoreHosts {
+            c.rrect(
+                x + 6 * u,
+                ry + 2 * u,
+                w - 12 * u,
+                row_h - 4 * u,
+                7 * u,
+                BAR_HOVER,
+            );
+        }
+        if shown == 0 {
+            c.text_px(
+                x + 16 * u,
+                ry + row_h / 2,
+                "No saved connections yet",
+                13.0 * uf,
+                DIM,
+                false,
+            );
+        } else {
+            icons::draw(
+                c,
+                Icon::Plus,
+                x + 22 * u,
+                ry + row_h / 2,
+                13.0 * uf,
+                ACCENT_HI,
+            );
+            c.text_px(
+                x + 34 * u,
+                ry + row_h / 2,
+                "All connections…",
+                13.0 * uf,
+                ACCENT_HI,
+                false,
+            );
         }
     }
 
@@ -1456,6 +1583,9 @@ pub fn rate(bps: f64) -> String {
         format!("{:.0} KB/s", bps / 1024.0)
     }
 }
+
+/// (x, y, w, h) in pixels.
+type Bounds = (i32, i32, i32, i32);
 
 /// One row of the "⋯" menu.
 #[derive(Clone, Debug)]
@@ -1721,15 +1851,26 @@ pub struct Toast {
 }
 
 impl Toast {
-    pub fn draw(&self, c: &mut Canvas, u: i32) {
-        let k = u.max(1);
-        let tw = text_width(&self.text, k);
-        let (w, h) = (tw + 40 * u, 8 * k + 20 * u);
-        let x = (c.w as i32 - w) / 2;
-        let y = c.h as i32 - h - 40 * u;
-        c.rrect(x - u, y - u, w + 2 * u, h + 2 * u, h / 2 + u, EDGE);
-        c.rrect(x, y, w, h, h / 2, BAR);
-        c.text(x + 18 * u, y + (h - 8 * k) / 2, &self.text, k, FG);
+    /// Message card in the top-right corner (the same place as the security card), `top`
+    /// pixels down from the window's top edge.
+    pub fn draw(&self, c: &mut Canvas, u: i32, top: i32) {
+        let uf = u as f32;
+        let max_w = (c.w as i32 - 32 * u).min(420 * u);
+        let text = fit_px(&self.text, max_w - 52 * u, 13.0 * uf, false);
+        let tw = width_px(&text, 13.0 * uf, false);
+        let (w, h) = (tw + 52 * u, 44 * u);
+        let x = c.w as i32 - w - 16 * u;
+        let y = top + 14 * u;
+        c.rrect(x - u, y - u, w + 2 * u, h + 2 * u, 12 * u, EDGE);
+        c.rrect(x, y, w, h, 11 * u, 0x00_16_1c_27);
+        c.ring(
+            (x + 20 * u) as f32,
+            (y + h / 2) as f32,
+            4.0 * uf,
+            0.0,
+            ACCENT_HI,
+        );
+        c.text_px(x + 34 * u, y + h / 2, &text, 13.0 * uf, FG, false);
     }
 }
 
@@ -1816,13 +1957,19 @@ mod tests {
             w,
             h,
         };
-        let t = sample_bar(false);
-        t.draw(&mut c, 1, BarHit::Files);
+        let mut t = sample_bar(false);
+        t.hosts_open = true;
+        t.hosts = vec![
+            ("MBL Desktop".into(), "10.1.30.7".into()),
+            ("SBL Desktop".into(), "172.31.203.37".into()),
+            ("Yaman Desktop".into(), "192.168.1.149".into()),
+        ];
+        t.draw(&mut c, 1, BarHit::Host(1));
         Toast {
             text: "Toolbar moved to the top".into(),
             until: Instant::now(),
         }
-        .draw(&mut c, 1);
+        .draw(&mut c, 1, BAR_H);
         rgb_png(&buf, w, h, &format!("{dir}/preview-floating.png"));
 
         // 3. docked header with the security card, hovering End
@@ -2114,7 +2261,7 @@ mod preview {
                 text: "2 file(s) ready: press Ctrl+V on the remote desktop".into(),
                 until: Instant::now(),
             }
-            .draw(&mut c, 1);
+            .draw(&mut c, 1, BAR_H);
         }
         save("bar.ppm", &buf);
         let mut buf = vec![0x00_30_60_a0u32; w * h];

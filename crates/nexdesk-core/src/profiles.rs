@@ -95,6 +95,8 @@ pub struct Profile {
     /// Zero-trust connection: implies `require_nla`, and the engine never builds the
     /// clipboard backend, so no clipboard text, images or files cross in either direction.
     pub zero_trust: bool,
+    /// Starred in the connection list.
+    pub favorite: bool,
 }
 
 impl Profile {
@@ -123,6 +125,7 @@ impl Default for Profile {
             dynamic_resize: false,
             require_nla: false,
             zero_trust: false,
+            favorite: false,
         }
     }
 }
@@ -153,6 +156,7 @@ impl Profile {
             // These only make a connection stricter, so reading them from any file is safe.
             require_nla: f.get_int("nexdesk require nla") == Some(1),
             zero_trust: f.get_int("nexdesk zero trust") == Some(1),
+            favorite: f.get_int("nexdesk favorite") == Some(1),
         }
     }
 
@@ -194,6 +198,9 @@ impl Profile {
         }
         if self.zero_trust {
             s.push_str("nexdesk zero trust:i:1\r\n");
+        }
+        if self.favorite {
+            s.push_str("nexdesk favorite:i:1\r\n");
         }
         if !self.pre_command.trim().is_empty() {
             s.push_str(&format!(
@@ -336,6 +343,7 @@ mod tests {
             dynamic_resize: true,
             require_nla: true,
             zero_trust: true,
+            favorite: true,
         }
     }
 

@@ -181,6 +181,7 @@ impl NexDeskApp {
             unlocked: self.vault.is_some(),
             count: self.vault.as_ref().map(|v| v.len()).unwrap_or(0),
             autolock_min: self.prefs.vault_autolock_min,
+            lock_on_screen_lock: self.prefs.vault_lock_on_screen_lock,
         }
     }
 }

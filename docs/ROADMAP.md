@@ -12,18 +12,18 @@ Clipboard (text, images, files both ways), drag & drop, TLS verification + known
 Adwaita-dark restyle of manager and viewer.
 
 ## P1 – Daily-use essentials (about 3–4 weeks)
-1. **Vault** (DONE: crypto, recovery key, UI, idle auto-lock; remaining: lock on desktop screen-lock, first-run wizard, Secret Service backend) (`nexdesk-vault`): Argon2id (m=64 MiB, t=3, p=1) → 256-bit key wraps a random data key; data encrypted with
+1. **Vault** (DONE: crypto, recovery key, UI, idle auto-lock, lock with the desktop screen lock; remaining: first-run wizard, Secret Service backend) (`nexdesk-vault`): Argon2id (m=64 MiB, t=3, p=1) → 256-bit key wraps a random data key; data encrypted with
    XChaCha20-Poly1305; header carries version, salt, KDF params; atomic write, mode 0600; `Secret` types zeroized.
    First-launch wizard, recovery key (24 words, 3-word verification), idle auto-lock.
    Secret Service backend as the alternative; both implement `CredentialStore`.
 2. ~~**Dynamic resize**~~ **Done**: per-connection toggle, DisplayControl, debounced 150 ms. Scaling toggle remains.
-3. **Toolbar v2**: Ctrl+Alt+Del, screenshot, pause, 1:1 scaling are **done**; transfer progress bar with 2 px hidden-state strip remains.
+3. ~~**Toolbar v2**~~ **Done**: Ctrl+Alt+Del, Win+L (menu), screenshot, pause, 1:1 scaling, transfer panel with progress, 2 px strip while the bar is hidden, finished/failed message.
 4. ~~**Pre/post-connection commands**~~ **Done**: argv-based, 20 s timeout, ignored in imported `.rdp` files.
 5. ~~**Zero-trust profile** flag and "TLS/NLA required" flag~~ **Done**: enforced in the engine (no clipboard backend; CredSSP only).
 Exit criteria: all unit tests green; manual test pass on Ubuntu X11 and Wayland against a Windows 10/11 and a Server host.
 
 ## P2 – Management and resilience (3–4 weeks)
-Groups/quick connect/tabs, auto-reconnect, SSH tunnel, **VPN control** (NetworkManager profile picker in the connection editor, status "VPN connecting → Connected → RDP", wait-for-reachability, optional bring-down after the session; not urgent), performance profiles (text vs media), colour depth and FPS cap,
+Groups/quick connect/tabs, auto-reconnect (**done**: 6 attempts, 2→30 s backoff, never after a rejected sign-in), SSH tunnel, **VPN control** (NetworkManager profile picker in the connection editor, status "VPN connecting → Connected → RDP", wait-for-reachability, optional bring-down after the session; not urgent), performance profiles (text vs media), colour depth and FPS cap,
 SSH tunnel for RDP (also the post-quantum path for RDP, see `docs/SECURITY_DESIGN.md`), transfers manager with queue and collision dialog, clipboard history, pre-connection baseline check, GUI e2e harness.
 
 ## P3 – Heavy protocol work (6–10 weeks, parts depend on IronRDP)

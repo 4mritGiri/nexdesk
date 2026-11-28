@@ -58,6 +58,8 @@ impl Render for NexDeskApp {
             probes: &self.probes,
             log: &self.conn_log,
             tables: &self.tables,
+            card_hover: self.card_hover,
+            card_menu_at: self.card_menu_at,
         };
         let content = match self.nav.screen {
             Screen::Connections => connection_view(
@@ -74,7 +76,8 @@ impl Render for NexDeskApp {
             )
             .into_any_element(),
 
-            Screen::Sessions => session_view(sessions, &self.probes, cx).into_any_element(),
+            Screen::Sessions => session_view(sessions, &self.session_live, self.session_hover, cx)
+                .into_any_element(),
 
             Screen::Devices => devices_view(
                 &self.state.profiles,
@@ -114,6 +117,7 @@ impl Render for NexDeskApp {
                 &self.books,
                 self.book_sel,
                 &self.state.profiles,
+                &saved_pw,
                 self.book_input.clone(),
                 cx,
             )
@@ -286,6 +290,11 @@ impl Render for NexDeskApp {
         }
         if let Some(d) = self.info_dialog {
             main = main.child(info_dialog(d, cx));
+        }
+        if let (true, Some(sel), Screen::AddressBooks) =
+            (self.book_picker, self.book_sel, self.nav.screen)
+        {
+            main = main.child(book_picker_view(&self.books, sel, &self.state.profiles, cx));
         }
         if let Some(d) = self.confirm_dialog.as_ref() {
             main = main.child(confirm_dialog(d, cx));

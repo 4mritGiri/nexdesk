@@ -183,10 +183,26 @@ mod sock {
     }
 }
 
+/// Ask the running manager to open the saved connection `name` (it asks for the password
+/// or uses the vault, then the session arrives here as a new tab). `false` when no manager runs.
+#[cfg(unix)]
+pub fn connect_via_manager(name: &str) -> bool {
+    manager_send(&format!("connect {}", name.replace(['\n', '\r'], " ")))
+}
+#[cfg(not(unix))]
+pub fn connect_via_manager(_name: &str) -> bool {
+    false
+}
+
 /// Ask the running NexDesk manager window to come to the front. `false` when no manager is listening.
 /// Same socket location rule as `nexdesk-ui/src/instance.rs`; keep the two in step.
 #[cfg(unix)]
 pub fn focus_manager() -> bool {
+    manager_send("focus")
+}
+
+#[cfg(unix)]
+fn manager_send(line: &str) -> bool {
     use std::os::unix::fs::MetadataExt;
     let path = match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(d) => std::path::PathBuf::from(d).join("nexdesk-manager.sock"),
@@ -199,7 +215,7 @@ pub fn focus_manager() -> bool {
         }
     };
     std::os::unix::net::UnixStream::connect(path)
-        .and_then(|mut s| s.write_all(b"focus\n"))
+        .and_then(|mut s| s.write_all(format!("{line}\n").as_bytes()))
         .is_ok()
 }
 #[cfg(not(unix))]
@@ -274,7 +290,23 @@ pub fn serve(
                         let Ok(rd) = stream.try_clone() else { return };
                         let mut w = stream;
                         let mut reader = BufReader::new(rd.take(64 * 1024));
-                        let spec = match Spec::read(&mut reader) {
+                        // "FOCUS <connection name>": the manager's Focus button.
+                        let mut first = String::new();
+                        if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        if let Some(name) = first.trim_end().strip_prefix("FOCUS ") {
+                            let (tx, rx) = mpsc::channel();
+                            let _ = proxy.send_event(UserEvent::FocusProfile(name.to_string(), tx));
+                            let ok = rx
+                                .recv_timeout(std::time::Duration::from_secs(3))
+                                .unwrap_or(false);
+                            let _ = writeln!(w, "{}", if ok { "OK" } else { "NOTFOUND" });
+                            return;
+                        }
+                        let mut chained =
+                            std::io::Cursor::new(first.into_bytes()).chain(&mut reader);
+                        let spec = match Spec::read(&mut chained) {
                             Ok(s) => s,
                             Err(e) => {
                                 let _ = writeln!(w, "ERR {e}");

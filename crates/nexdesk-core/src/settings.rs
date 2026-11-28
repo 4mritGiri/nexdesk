@@ -97,6 +97,8 @@ pub struct Settings {
     /// Lock the vault after this many minutes without mouse or keyboard input in the
     /// manager window (0 = never).
     pub vault_autolock_min: u32,
+    /// Lock the vault as soon as the desktop's screen locks.
+    pub vault_lock_on_screen_lock: bool,
 }
 
 impl Default for Settings {
@@ -116,6 +118,7 @@ impl Default for Settings {
             window_height: 0,
             window_maximized: false,
             vault_autolock_min: 15,
+            vault_lock_on_screen_lock: true,
         }
     }
 }
@@ -158,6 +161,9 @@ impl Settings {
                 "vault_autolock_min" => {
                     s.vault_autolock_min = v.parse().unwrap_or(s.vault_autolock_min)
                 }
+                "vault_lock_on_screen_lock" => {
+                    s.vault_lock_on_screen_lock = b(v, s.vault_lock_on_screen_lock)
+                }
                 _ => {}
             }
         }
@@ -166,7 +172,7 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nvault_autolock_min={}\n",
+            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nvault_autolock_min={}\nvault_lock_on_screen_lock={}\n",
             self.theme.key(),
             self.grid_view,
             self.sidebar_collapsed,
@@ -180,7 +186,8 @@ impl Settings {
             self.window_width,
             self.window_height,
             self.window_maximized,
-            self.vault_autolock_min
+            self.vault_autolock_min,
+            self.vault_lock_on_screen_lock
         )
     }
 
@@ -221,6 +228,7 @@ mod tests {
             window_height: 900,
             window_maximized: true,
             vault_autolock_min: 5,
+            vault_lock_on_screen_lock: false,
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

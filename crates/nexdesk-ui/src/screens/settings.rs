@@ -236,6 +236,16 @@ pub fn vault_rows(vs: VaultStatus, cx: &mut Context<NexDeskApp>) -> Vec<gpui::An
         );
         rows.push(
             pref_row(
+                "Lock with the screen",
+                "Lock the vault as soon as this computer's screen locks.",
+                switch("vault-screenlock", vs.lock_on_screen_lock, cx, |s, v| {
+                    s.vault_lock_on_screen_lock = v
+                }),
+            )
+            .into_any_element(),
+        );
+        rows.push(
+            pref_row(
                 "Master password",
                 "Your recovery key keeps working after you change it.",
                 btn("vault-change", "Change…", cx, |this, w, cx| {

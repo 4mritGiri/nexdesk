@@ -30,7 +30,7 @@ use crate::{
     },
     navigation::{Navigation, Screen},
     screens::{
-        books::books_view,
+        books::{book_picker_view, books_view},
         clients::clients_view,
         connections::connection_view,
         devices::devices_view,
@@ -111,6 +111,16 @@ pub struct NexDeskApp {
     pub tables: crate::components::table::Tables,
     /// When the window was last resized and the new size is not on disk yet.
     window_resized_at: Option<std::time::Instant>,
+    /// Live stats and preview per running session, keyed by connection name (Sessions screen).
+    pub(crate) session_live: std::collections::HashMap<
+        String,
+        (
+            nexdesk_core::live::LiveStats,
+            Option<std::sync::Arc<gpui::RenderImage>>,
+        ),
+    >,
+    /// Session card whose preview is under the pointer ("Resume Live Desktop").
+    pub(crate) session_hover: Option<u64>,
     /// Last mouse or keyboard input in this window, for the vault idle auto-lock.
     pub(crate) last_activity: std::time::Instant,
     pub log_entries: Vec<logs::Entry>,
@@ -119,6 +129,8 @@ pub struct NexDeskApp {
     log_loaded: Option<std::time::Instant>,
     pub books: AddressBooks,
     pub book_sel: Option<usize>,
+    /// Address Books "New Entry": picker of saved connections to add to the selected directory.
+    pub book_picker: bool,
     pub book_input: Entity<TextInput>,
 
     // custom clients
@@ -132,6 +144,10 @@ pub struct NexDeskApp {
     pub command_palette: bool,
     pub palette_input: Entity<TextInput>,
     pub card_menu: Option<usize>,
+    /// Where a right click opened the card menu (None: under the ⋮ button).
+    pub card_menu_at: Option<gpui::Point<gpui::Pixels>>,
+    /// Connection card under the pointer (shows its Connect button).
+    pub card_hover: Option<usize>,
     pub conn_filter: usize,
     pub vault_filter: usize,
     /// Vault cards whose password is shown in clear text (`c:<connection>` / `i:<id>`).
@@ -204,6 +220,8 @@ pub struct VaultStatus {
     pub count: usize,
     /// Idle minutes before the vault locks itself (0 = never).
     pub autolock_min: u32,
+    /// Lock when the desktop's screen locks.
+    pub lock_on_screen_lock: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -292,6 +310,8 @@ impl NexDeskApp {
             sidebar_hover: None,
             tables: Default::default(),
             window_resized_at: None,
+            session_live: Default::default(),
+            session_hover: None,
             last_activity: std::time::Instant::now(),
             log_entries: Vec::new(),
             conn_log: Vec::new(),
@@ -301,6 +321,7 @@ impl NexDeskApp {
                 .map(|p| AddressBooks::load(&p))
                 .unwrap_or_else(AddressBooks::in_memory),
             book_sel: None,
+            book_picker: false,
             book_input,
             clients: nexdesk_core::clients::default_path()
                 .map(|p| Clients::load(&p))
@@ -313,6 +334,8 @@ impl NexDeskApp {
             command_palette: false,
             palette_input: make_input(cx, "Type a command or screen name...", ""),
             card_menu: None,
+            card_menu_at: None,
+            card_hover: None,
             conn_filter: 0,
             vault_filter: 0,
             vault_revealed: std::collections::HashSet::new(),

@@ -163,7 +163,23 @@ impl NexDeskApp {
         }
         self.clear_expired_clipboard(cx);
         self.save_window_size_if_settled();
+        if self.nav.screen == Screen::Sessions {
+            self.refresh_session_live(cx);
+        }
         self.autolock_vault_if_idle(cx);
+        self.lock_vault_with_screen(cx);
+    }
+
+    /// Lock an unlocked vault when the desktop's screen locks (Settings → Password vault).
+    fn lock_vault_with_screen(&mut self, cx: &mut Context<Self>) {
+        if !self.prefs.vault_lock_on_screen_lock || self.vault.is_none() {
+            return;
+        }
+        if nexdesk_core::screenlock::locked() {
+            self.lock_vault(cx);
+            self.state.status = "Vault locked because the screen locked.".into();
+            cx.notify();
+        }
     }
 
     /// Lock an unlocked vault after the configured idle time (Settings → Password vault).
@@ -184,22 +200,86 @@ impl NexDeskApp {
     }
 
     /// Bring a session window to the front.
+    /// Show session `id`: its tab in the session window comes to the front with the live
+    /// banner. Falls back to raising the engine's own window.
     pub fn focus_session(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.state.status = match self.state.sessions.focus(id) {
-            Ok(()) => format!("Session #{id} brought to the front."),
-            Err(e) => e,
+        let name = self
+            .state
+            .sessions
+            .list()
+            .into_iter()
+            .find(|(sid, _, _)| *sid == id)
+            .map(|(_, p, _)| p.name);
+        self.state.status = match name {
+            Some(n) if nexdesk_core::live::focus_tab(&n) => format!("Showing {n}."),
+            _ => match self.state.sessions.focus(id) {
+                Ok(()) => format!("Session #{id} brought to the front."),
+                Err(e) => e,
+            },
         };
         cx.notify();
     }
 
+    /// Read the live stats and previews the session window publishes (Sessions screen).
+    pub(crate) fn refresh_session_live(&mut self, cx: &mut Context<Self>) {
+        let names: Vec<String> = self
+            .state
+            .sessions
+            .list()
+            .into_iter()
+            .map(|(_, p, _)| p.name)
+            .collect();
+        // Forget sessions that ended, and free their textures.
+        let gone: Vec<String> = self
+            .session_live
+            .keys()
+            .filter(|k| !names.contains(k))
+            .cloned()
+            .collect();
+        for k in gone {
+            if let Some((_, Some(img))) = self.session_live.remove(&k) {
+                cx.drop_image(img, None);
+            }
+        }
+        for name in names {
+            let Some(stats) = nexdesk_core::live::read(&name) else {
+                if let Some((_, Some(img))) = self.session_live.remove(&name) {
+                    cx.drop_image(img, None);
+                }
+                continue;
+            };
+            let same = self
+                .session_live
+                .get(&name)
+                .is_some_and(|(old, _)| old.seq == stats.seq);
+            let image = if same {
+                self.session_live.get(&name).and_then(|(_, i)| i.clone())
+            } else {
+                let fresh = nexdesk_core::live::read_thumb(&name, &stats).and_then(|px| {
+                    image::RgbaImage::from_raw(stats.thumb_w, stats.thumb_h, px).map(|buf| {
+                        std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![
+                            image::Frame::new(buf)
+                        ]))
+                    })
+                });
+                if fresh.is_some() {
+                    if let Some((_, Some(old))) = self.session_live.remove(&name) {
+                        cx.drop_image(old, None);
+                    }
+                    fresh
+                } else {
+                    self.session_live.get(&name).and_then(|(_, i)| i.clone())
+                }
+            };
+            self.session_live.insert(name, (stats, image));
+        }
+    }
+
     /// "+ Launch New Session": go to the saved connections to pick the computer.
+    /// "Launch New Session": the quick-connect palette (type to find a saved connection).
     pub fn launch_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(Screen::Connections, cx);
-        if self.selected_profile.is_some() {
-            self.open_password_dialog(window, cx);
-        } else {
-            self.state.status = "Select a connection, then press Connect.".into();
-            cx.notify();
+        if !self.command_palette {
+            self.toggle_command_palette(window, cx);
         }
     }
 }

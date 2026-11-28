@@ -41,7 +41,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 | Dynamic resolution on window resize | Medium | **Done** | IronRDP DisplayControl DVC; per-connection "Resize with the window" (editor → Advanced, `dynamic resolution:i:1`), resizes debounced 150 ms |
 | Scaling toggle (1:1 with scrollbars / fit) | Easy | **Done** | toolbar button; edge-scroll panning, slim scroll indicators (`scale::View`) |
 | Instant screenshot to `~/Pictures` | Easy | **Done** | toolbar camera; PNG, XDG pictures dir, never overwrites (`shot.rs`) |
-| Send Ctrl+Alt+Del / Win+L | Easy | **Partly done** | Ctrl+Alt+Del: toolbar button + Ctrl+Alt+End. Win+L still to do |
+| Send Ctrl+Alt+Del / Win+L | Easy | **Done (Win+L unverified)** | Ctrl+Alt+Del: toolbar button + Ctrl+Alt+End. Win+L: ⋯ menu → Lock remote computer |
 | Pause session / lock local input | Easy | **Done** | toolbar pause: frozen picture, input blocked |
 | Text-priority vs media-priority profile | Medium | **Partly done**: speed presets exist; sharpness-vs-fps trade-off is **Planned P2** | RDP perf flags (font smoothing, wallpaper, animations), colour depth 16/32, bitmap codec choice. Real "H.264 media mode" depends on RDPEGFX, see below |
 | Colour depth / FPS slider | Medium | **Partly done**: 16-bit via Slow preset; slider and FPS cap **Planned P2** | colour depth is negotiated at connect; FPS cap = client-side present throttle |
@@ -55,7 +55,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 
 | Feature | Feasibility | Status | How |
 |---|---|---|---|
-| Transfer progress in toolbar (bar, speed, 2 px strip when hidden, done toast) | Medium | **Planned P1** | engine already knows sizes/bytes; add `TransferEvent` to the sink, draw in `ui.rs` |
+| Transfer progress in toolbar (bar, speed, 2 px strip when hidden, done toast) | Medium | **Done (unverified)** | File Transfers panel with per-file progress; while the panel and bar are hidden a 2 px strip along the top shows overall progress; "finished"/"failed" message when it ends |
 | Transfers manager (list, pause/resume/cancel, priority, open folder) | Medium | **Planned P2** | queue in `nexdesk-clipboard`; CLIPRDR gives single outstanding paste, so queue is serial by protocol |
 | Resume after network drop | Hard | **Planned P3** | CLIPRDR has no resume; only possible for *downloads* via ranged `FileContentsRequest` plus a `.state` file; uploads restart. Custom resume protocol is not possible over stock RDP |
 | Collision dialog (overwrite / keep both / skip / newer) | Medium | **Planned P2** | applies to Windows→Linux staging; for Linux→Windows Explorer itself asks |
@@ -75,7 +75,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 | First-launch wizard (vault vs system keyring) | Easy | **Partly done**: vault setup is in Preferences; a first-run wizard and the keyring choice are **Planned P2** | |
 | GNOME Keyring / KWallet (Secret Service) | Medium | **Planned P1** | `secret-service` crate; per-app attribute scoping, warn about the "any unlocked-session app can read" limitation |
 | Plaintext-never rule | Easy | **Done** | passwords not in profiles or `.rdp` files |
-| Auto-lock after idle / on session lock | Easy | **Partly done** | idle auto-lock done (Settings → Password vault: never / 5 / 15 / 30 / 60 min, default 15); desktop screen-lock hook still to do |
+| Auto-lock after idle / on session lock | Easy | **Done** | idle auto-lock (Settings → Password vault: never / 5 / 15 / 30 / 60 min, default 15); "Lock with the screen" (default on) watches logind `LockedHint`, else GNOME ScreenSaver (`screenlock.rs`) |
 | Zero-trust profile toggle (block clipboard, files, drives) | Easy | **Done** | per-connection "Zero trust": the engine never builds the clipboard backend (text, images, files) and NLA is required; stricter flags in an imported `.rdp` are honoured, never loosened. Admin policy file in P4 |
 | TLS only / refuse RDP-security fallback | Easy | **Done** | per-connection `Require NLA`: only CredSSP is offered (`with_credssp(true).with_tls(false)`), so servers without NLA fail negotiation |
 | Find RDP computers on the local subnet | Medium | **Done** | Devices > Scan network: TCP 3389 on own /24 per interface, reverse-DNS names, Add/Connect buttons (`discover.rs`). mDNS/NetBIOS names and non-default ports are future work |
@@ -93,7 +93,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 | Pre/post-connection command | Easy | **Done** (shell mode not offered) | per-profile; run via argv (no shell) unless the user opts into shell mode; timeout; show output on failure. Treat profile files as untrusted: require confirm when imported |
 | SSH tunnel / jump host | Medium | **Planned P2** | spawn `ssh -L` or embed `russh`; connect to the local port; certificate name still checked against the real host |
 | Groups, search, quick connect, tabs | Medium | **Planned P2** | folder tree in sidebar, inline connect/edit icons on hover |
-| Auto-reconnect | Medium | **Planned P2** | lifecycle states exist; backoff, re-prompt on credential failure |
+| Auto-reconnect | Medium | **Done (unverified)** | after a drop of a session that was connected: up to 6 attempts (2, 4, 8, 15, 30, 30 s) with the same settings and password, shown on the tab; never retried after a rejected sign-in, a certificate problem or a session taken over by another user |
 | Persistent layout / per-workspace window geometry | Easy | **Planned P2** | store in profile |
 | Session recording (webm/mp4) | Hard | **Planned P3** | frame tap → `ffmpeg` pipe if installed; opt-in per profile, large privacy warning, never records the password prompt window of the client |
 | Audio, printers, USB | Hard | **Planned P3/P4** | IronRDP `rdpsnd` first |

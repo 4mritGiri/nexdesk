@@ -30,6 +30,10 @@ pub struct ConnExtras<'a> {
     pub probes: &'a HostProbes,
     pub log: &'a [logs::Entry],
     pub tables: &'a Tables,
+    /// Card under the pointer (its Connect button shows).
+    pub card_hover: Option<usize>,
+    /// Pointer position of a right click that opened the card menu.
+    pub card_menu_at: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl ConnExtras<'_> {
@@ -177,7 +181,57 @@ fn card_menu_row(
         })
 }
 
-/// Connection card in grid view — matches the reference screenshot.
+/// Colour for an address-book (group) chip, stable per name.
+fn group_tint(name: &str) -> gpui::Rgba {
+    const PALETTE: [u32; 6] = [0x818cf8, 0xc084fc, 0x2dd4bf, 0xfbbf24, 0xf472b6, 0x38bdf8];
+    let h = name
+        .bytes()
+        .fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b.into()));
+    gpui::rgb(PALETTE[(h as usize) % PALETTE.len()])
+}
+
+/// Small outlined chip used along the card's bottom row (resolution, speed).
+fn card_chip(label: impl Into<SharedString>, mono: bool) -> AnyElement {
+    div()
+        .flex_none()
+        .h(px(26.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .bg(panel_2())
+        .border_1()
+        .border_color(border())
+        .text_size(px(12.))
+        .text_color(text())
+        .when(mono, |d| d.font_family(MONO_FONT))
+        .child(label.into())
+        .into_any_element()
+}
+
+/// Square icon button in the card's top row (star, lock, ⋮).
+fn card_icon_btn(
+    id: SharedString,
+    icon: &'static str,
+    color: gpui::Rgba,
+    bg: gpui::Rgba,
+    outline: gpui::Rgba,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(30.))
+        .rounded(px(8.))
+        .bg(bg)
+        .border_1()
+        .border_color(outline)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(ico(icon, 15., color))
+}
+
+/// Connection card in grid view.
 fn profile_tile(
     index: usize,
     p: &Profile,
@@ -187,272 +241,469 @@ fn profile_tile(
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let group_tag = x.group_of(&p.name).map(str::to_string);
-    let uptime = x.last_used(p);
-    let (reach_label, reach_fg, reach_bg, latency_text, latency_tone) =
-        reach_view(x.probes, &p.host);
+    let last_used = x.last_used(p);
+    let (reach_label, reach_fg, _, latency_text, _) = reach_view(x.probes, &p.host);
     let keychain_saved = x.saved.contains(&p.name);
     let host_copy = p.host.clone();
     let name_copy = p.name.clone();
     let host_ping = p.host.clone();
     let host_wol = p.host.clone();
+    let star = gpui::rgb(0xfbbf24);
+    let rdp_chip = div()
+        .flex_none()
+        .h(px(26.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(7.))
+        .bg(if selected { accent_soft() } else { panel_2() })
+        .border_1()
+        .border_color(if selected { accent() } else { border() })
+        .child(ico("monitor", 13., accent()))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_family(MONO_FONT)
+                .text_color(accent())
+                .child("RDP"),
+        );
+    let status_chip = div()
+        .flex_none()
+        .h(px(24.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded_full()
+        .bg(reach_fg.opacity(0.12))
+        .border_1()
+        .border_color(reach_fg.opacity(0.35))
+        .child(div().size(px(6.)).rounded_full().bg(reach_fg))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(reach_fg)
+                .child(reach_label),
+        );
+    let latency_chip = div()
+        .flex_none()
+        .h(px(26.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .bg(reach_fg.opacity(0.10))
+        .border_1()
+        .border_color(reach_fg.opacity(0.30))
+        .text_size(px(12.))
+        .font_family(MONO_FONT)
+        .text_color(reach_fg)
+        .child(latency_text);
 
     div()
         .id(SharedString::from(format!("profile-{index}")))
         .relative()
         .flex_1()
-        .min_w(px(270.))
-        .max_w(px(360.))
-        .p_4()
-        .rounded(px(14.))
+        .min_w(px(300.))
+        .max_w(px(420.))
+        .p(px(20.))
+        .rounded(px(16.))
         .border_1()
         .border_color(if selected { accent() } else { border() })
-        .bg(if selected { accent_soft() } else { surface() })
-        .when(!selected, |d| d.hover(|s| s.bg(row_hover())))
+        .bg(if selected {
+            gpui::rgb(0x1a2234)
+        } else {
+            surface()
+        })
+        .when(selected, |d| {
+            d.shadow(vec![gpui::BoxShadow {
+                color: gpui::Hsla::from(accent()).opacity(0.35),
+                offset: gpui::point(px(0.), px(8.)),
+                blur_radius: px(28.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+        })
+        .when(!selected, |d| d.hover(|s| s.border_color(border_strong())))
         .cursor_pointer()
+        .font_family(crate::components::table::UI_FONT)
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(14.))
         .on_click(select_handler(index, cx))
-        // Top row: RDP badge, group badge, Online pill, lock + ⋮ menu
+        .on_hover(cx.listener(move |this, h: &bool, _w, cx| {
+            let next = if *h {
+                Some(index)
+            } else if this.card_hover == Some(index) {
+                None
+            } else {
+                this.card_hover
+            };
+            if next != this.card_hover {
+                this.card_hover = next;
+                cx.notify();
+            }
+        }))
+        // Right click: select the card and open its actions at the pointer.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &gpui::MouseDownEvent, _w, cx| {
+                cx.stop_propagation();
+                this.selected_profile = Some(index);
+                this.state.selected = Some(index);
+                this.card_menu = Some(index);
+                this.card_menu_at = Some(e.position);
+                cx.notify();
+            }),
+        )
+        // Top row: protocol, group, status; star, password lock, ⋮
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(badge("RDP", Tone::Accent))
-                .when_some(group_tag, |d, tag| d.child(badge(tag, Tone::Neutral)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .h(px(20.))
-                        .rounded_full()
-                        .bg(reach_bg)
-                        .child(div().flex_none().size(px(7.)).rounded_full().bg(reach_fg))
-                        .child(div().text_xs().text_color(reach_fg).child(reach_label)),
-                )
+                .gap(px(8.))
+                .child(rdp_chip)
+                .when_some(group_tag, |d, tag| {
+                    let tint = group_tint(&tag);
+                    d.child(tint_pill(tag, tint))
+                })
+                .child(status_chip)
                 .child(div().flex_1())
                 .child(
-                    div()
-                        .size(px(24.))
-                        .rounded(px(6.))
-                        .bg(if keychain_saved { ok_soft() } else { panel_2() })
-                        .border_1()
-                        .border_color(border())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(ico("lock", 11., if keychain_saved { ok() } else { dim() })),
+                    card_icon_btn(
+                        SharedString::from(format!("profile-star-{index}")),
+                        if p.favorite { "star-fill" } else { "star" },
+                        if p.favorite { star } else { dim() },
+                        gpui::transparent_black().into(),
+                        gpui::transparent_black().into(),
+                    )
+                    .hover(|s| s.bg(hover()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        cx.stop_propagation();
+                        this.toggle_favorite(index, cx);
+                    }))
+                    .tooltip({
+                        let fav = p.favorite;
+                        move |_w, cx| {
+                            crate::components::dot_tooltip(
+                                if fav {
+                                    "Remove star"
+                                } else {
+                                    "Star this connection"
+                                },
+                                star,
+                                cx,
+                            )
+                        }
+                    }),
                 )
                 .child(
-                    div()
-                        .id(SharedString::from(format!("profile-more-{index}")))
-                        .size(px(24.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_1()
-                        .border_color(if menu_open { border_strong() } else { border() })
-                        .bg(if menu_open { panel_2() } else { surface() })
-                        .hover(|s| s.bg(hover()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _e, _w, cx| {
-                            this.selected_profile = Some(index);
-                            this.state.selected = Some(index);
-                            this.card_menu = if this.card_menu == Some(index) {
-                                None
+                    card_icon_btn(
+                        SharedString::from(format!("profile-lock-{index}")),
+                        if keychain_saved { "lock" } else { "lock-open" },
+                        if keychain_saved { ok() } else { dim() },
+                        if keychain_saved {
+                            ok().opacity(0.12)
+                        } else {
+                            panel_2()
+                        },
+                        if keychain_saved {
+                            ok().opacity(0.4)
+                        } else {
+                            border()
+                        },
+                    )
+                    .tooltip(move |_w, cx| {
+                        crate::components::dot_tooltip(
+                            if keychain_saved {
+                                "Password saved in the vault"
                             } else {
-                                Some(index)
-                            };
-                            cx.notify();
-                        }))
-                        .child(ico("menu", 12., muted())),
+                                "Password asked when connecting"
+                            },
+                            if keychain_saved { ok() } else { muted() },
+                            cx,
+                        )
+                    }),
+                )
+                .child(
+                    card_icon_btn(
+                        SharedString::from(format!("profile-more-{index}")),
+                        "more-vertical",
+                        muted(),
+                        if menu_open {
+                            panel_2()
+                        } else {
+                            gpui::transparent_black().into()
+                        },
+                        if menu_open {
+                            border_strong()
+                        } else {
+                            gpui::transparent_black().into()
+                        },
+                    )
+                    .hover(|s| s.bg(hover()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.selected_profile = Some(index);
+                        this.state.selected = Some(index);
+                        this.card_menu = if this.card_menu == Some(index) {
+                            None
+                        } else {
+                            Some(index)
+                        };
+                        this.card_menu_at = None;
+                        cx.notify();
+                    })),
                 ),
         )
-        // Middle row: Title + host/user/copy on left, Uptime on right
+        // Middle: name and last use, then address · user with copy
         .child(
             div()
                 .flex()
-                .items_start()
-                .justify_between()
-                .gap_2()
+                .flex_col()
+                .gap(px(8.))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap_1()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
                         .child(
                             div()
-                                .text_base()
-                                .font_weight(FontWeight::BOLD)
+                                .min_w_0()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text())
                                 .truncate()
                                 .child(p.name.clone()),
                         )
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_xs()
-                                .text_color(muted())
-                                .font_family("Monospace")
-                                .child(div().truncate().child(format!("{} · {}", p.host, p.user)))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("profile-copy-{index}")))
-                                        .p_1()
-                                        .rounded(px(4.))
-                                        .hover(|s| s.bg(hover()))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(move |this, _e, _w, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                host_copy.clone(),
-                                            ));
-                                            this.state.status = format!("Copied {host_copy}");
-                                            cx.notify();
-                                        }))
-                                        .child(ico("copy", 11., dim())),
-                                ),
+                                .flex_none()
+                                .text_size(px(12.))
+                                .font_family(MONO_FONT)
+                                .text_color(dim())
+                                .child(last_used),
                         ),
                 )
                 .child(
                     div()
-                        .flex_none()
-                        .text_xs()
-                        .font_family("Monospace")
-                        .text_color(dim())
-                        .child(uptime),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .font_family(MONO_FONT)
+                                .text_color(muted())
+                                .truncate()
+                                .child(format!("{} · {}", p.host, p.user)),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("profile-copy-{index}")))
+                                .flex_none()
+                                .size(px(24.))
+                                .rounded(px(6.))
+                                .bg(panel_2())
+                                .border_1()
+                                .border_color(border())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(hover()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _e, _w, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        host_copy.clone(),
+                                    ));
+                                    this.state.status = format!("Copied {host_copy}");
+                                    cx.notify();
+                                }))
+                                .child(ico("copy", 12., dim())),
+                        ),
                 ),
         )
-        // Bottom row: Resolution + Speed + Latency
+        .child(div().h(px(1.)).bg(border()))
+        // Bottom: display, speed, latency; Connect on the selected card
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(badge(format!("{}×{}", p.width, p.height), Tone::Neutral))
-                .child(badge(p.speed.label(), Tone::Neutral))
-                .child(badge(latency_text, latency_tone)),
+                .gap(px(8.))
+                .child(card_chip(format!("{}×{}", p.width, p.height), false))
+                .child(card_chip(p.speed.label(), false))
+                .child(latency_chip)
+                .child(div().flex_1())
+                .when(x.card_hover == Some(index), |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("profile-connect-{index}")))
+                            .flex_none()
+                            .h(px(26.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .rounded(px(6.))
+                            .bg(accent())
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(on_accent())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(accent_hover()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _e, window, cx| {
+                                this.selected_profile = Some(index);
+                                this.state.selected = Some(index);
+                                this.open_password_dialog(window, cx);
+                            }))
+                            .child("Connect")
+                            .child(ico("arrow-up-right", 12., on_accent())),
+                    )
+                }),
         )
-        // Card ⋮ context menu popover
+        // Card actions menu: under the ⋮ button, or at the pointer after a right click.
         .when(menu_open, |d| {
-            let name_forget = name_copy.clone();
+            let menu = card_menu(
+                index,
+                name_copy.clone(),
+                host_ping.clone(),
+                host_wol.clone(),
+                cx,
+            );
             // Deferred so the menu paints above the neighbouring cards instead of under them.
-            d.child(
-                gpui::deferred(
-                    div()
-                        .id(SharedString::from(format!("card-menu-{index}")))
-                        .absolute()
-                        .top(px(40.))
-                        .right(px(12.))
-                        .w(px(180.))
-                        .p_1()
-                        .rounded(px(10.))
-                        .bg(popover())
-                        .border_1()
-                        .border_color(border_strong())
-                        .shadow_lg()
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(card_menu_row(
-                            format!("cm-conn-{index}"),
-                            "arrow-right",
-                            "Connect Now",
-                            accent(),
-                            "↵",
-                            cx.listener(move |this, _e, w, cx| {
-                                this.card_menu = None;
-                                this.selected_profile = Some(index);
-                                this.state.selected = Some(index);
-                                this.open_password_dialog(w, cx);
-                            }),
-                        ))
-                        .child(card_menu_row(
-                            format!("cm-ping-{index}"),
-                            "zap",
-                            "Ping Latency",
-                            ok(),
-                            "",
-                            cx.listener(move |this, _e, _w, cx| {
-                                this.card_menu = None;
-                                this.ping_host(&host_ping, cx);
-                            }),
-                        ))
-                        .child(card_menu_row(
-                            format!("cm-wol-{index}"),
-                            "power",
-                            "Wake-on-LAN",
-                            warn(),
-                            "",
-                            cx.listener(move |this, _e, _w, cx| {
-                                this.card_menu = None;
-                                this.wake_host(&host_wol, cx);
-                            }),
-                        ))
-                        .child(card_menu_row(
-                            format!("cm-edit-{index}"),
-                            "sliders",
-                            "Edit Profile",
-                            text(),
-                            "",
-                            cx.listener(move |this, _e, w, cx| {
-                                this.card_menu = None;
-                                this.selected_profile = Some(index);
-                                this.state.selected = Some(index);
-                                this.open_editor_edit(w, cx);
-                            }),
-                        ))
-                        .child(card_menu_row(
-                            format!("cm-dup-{index}"),
-                            "copy",
-                            "Duplicate",
-                            text(),
-                            "",
-                            cx.listener(move |this, _e, w, cx| {
-                                this.card_menu = None;
-                                this.selected_profile = Some(index);
-                                this.state.selected = Some(index);
-                                this.duplicate_selected(w, cx);
-                            }),
-                        ))
-                        .child(card_menu_row(
-                            format!("cm-forget-{index}"),
-                            "key",
-                            "Forget Password",
-                            warn(),
-                            "",
-                            cx.listener(move |this, _e, _w, cx| {
-                                this.card_menu = None;
-                                this.ask_forget_passwords(vec![name_forget.clone()], cx);
-                            }),
-                        ))
-                        .child(div().h(px(1.)).my_1().bg(border()))
-                        .child(card_menu_row(
-                            format!("cm-del-{index}"),
-                            "trash",
-                            "Delete Host",
-                            danger(),
-                            "",
-                            cx.listener(move |this, _e, w, cx| {
-                                this.card_menu = None;
-                                this.selected_profile = Some(index);
-                                this.state.selected = Some(index);
-                                this.delete_selected(w, cx);
-                            }),
-                        )),
-                )
-                .with_priority(10),
-            )
+            match x.card_menu_at {
+                Some(pos) => d.child(
+                    gpui::deferred(gpui::anchored().position(pos).snap_to_window().child(menu))
+                        .with_priority(10),
+                ),
+                None => d.child(
+                    gpui::deferred(div().absolute().top(px(56.)).right(px(16.)).child(menu))
+                        .with_priority(10),
+                ),
+            }
         })
+}
+
+/// The card's actions (⋮ button or right click).
+fn card_menu(
+    index: usize,
+    name_copy: String,
+    host_ping: String,
+    host_wol: String,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    let name_forget = name_copy.clone();
+    div()
+        .id(SharedString::from(format!("card-menu-{index}")))
+        .w(px(180.))
+        .p_1()
+        .rounded(px(10.))
+        .bg(popover())
+        .border_1()
+        .border_color(border_strong())
+        .shadow_lg()
+        .occlude()
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(card_menu_row(
+            format!("cm-conn-{index}"),
+            "arrow-right",
+            "Connect Now",
+            accent(),
+            "↵",
+            cx.listener(move |this, _e, w, cx| {
+                this.card_menu = None;
+                this.selected_profile = Some(index);
+                this.state.selected = Some(index);
+                this.open_password_dialog(w, cx);
+            }),
+        ))
+        .child(card_menu_row(
+            format!("cm-ping-{index}"),
+            "zap",
+            "Ping Latency",
+            ok(),
+            "",
+            cx.listener(move |this, _e, _w, cx| {
+                this.card_menu = None;
+                this.ping_host(&host_ping, cx);
+            }),
+        ))
+        .child(card_menu_row(
+            format!("cm-wol-{index}"),
+            "power",
+            "Wake-on-LAN",
+            warn(),
+            "",
+            cx.listener(move |this, _e, _w, cx| {
+                this.card_menu = None;
+                this.wake_host(&host_wol, cx);
+            }),
+        ))
+        .child(card_menu_row(
+            format!("cm-edit-{index}"),
+            "sliders",
+            "Edit Profile",
+            text(),
+            "",
+            cx.listener(move |this, _e, w, cx| {
+                this.card_menu = None;
+                this.selected_profile = Some(index);
+                this.state.selected = Some(index);
+                this.open_editor_edit(w, cx);
+            }),
+        ))
+        .child(card_menu_row(
+            format!("cm-dup-{index}"),
+            "copy",
+            "Duplicate",
+            text(),
+            "",
+            cx.listener(move |this, _e, w, cx| {
+                this.card_menu = None;
+                this.selected_profile = Some(index);
+                this.state.selected = Some(index);
+                this.duplicate_selected(w, cx);
+            }),
+        ))
+        .child(card_menu_row(
+            format!("cm-forget-{index}"),
+            "key",
+            "Forget Password",
+            warn(),
+            "",
+            cx.listener(move |this, _e, _w, cx| {
+                this.card_menu = None;
+                this.ask_forget_passwords(vec![name_forget.clone()], cx);
+            }),
+        ))
+        .child(div().h(px(1.)).my_1().bg(border()))
+        .child(card_menu_row(
+            format!("cm-del-{index}"),
+            "trash",
+            "Delete Host",
+            danger(),
+            "",
+            cx.listener(move |this, _e, w, cx| {
+                this.card_menu = None;
+                this.selected_profile = Some(index);
+                this.state.selected = Some(index);
+                this.delete_selected(w, cx);
+            }),
+        ))
+        .on_mouse_down_out(cx.listener(|this, _e, _w, cx| {
+            if this.card_menu.is_some() {
+                this.card_menu = None;
+                this.card_menu_at = None;
+                cx.notify();
+            }
+        }))
 }
 
 const TABLE: &str = "connections";
