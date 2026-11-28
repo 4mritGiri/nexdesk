@@ -91,6 +91,10 @@ pub fn run(engine_path: std::path::PathBuf, connect: Option<String>) {
                 KeyBinding::new("tab", AppTabNext, Some("NexDesk")),
                 KeyBinding::new("shift-tab", AppTabPrev, Some("NexDesk")),
                 KeyBinding::new("ctrl-k", AppCommandPalette, None),
+                KeyBinding::new("ctrl-n", AppNewConnection, None),
+                KeyBinding::new("cmd-n", AppNewConnection, None),
+                KeyBinding::new("ctrl-i", AppImport, None),
+                KeyBinding::new("cmd-i", AppImport, None),
                 KeyBinding::new("cmd-k", AppCommandPalette, None),
             ]);
 

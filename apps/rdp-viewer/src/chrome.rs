@@ -338,6 +338,37 @@ pub fn draw_panel(
     }
 }
 
+/// "Cancel" link of a running row: (x, y, w, h) relative to the row.
+fn cancel_in_row(w: i32, u: i32) -> (i32, i32, i32, i32) {
+    (w - 12 * u - 34 * u - 8 * u - 46 * u, 50 * u, 46 * u, 20 * u)
+}
+
+/// The running transfer whose "Cancel" link is at (px, py), if any.
+pub fn panel_cancel_at(
+    g: &PanelGeom,
+    list: &[Transfer],
+    scroll: i32,
+    px: f64,
+    py: f64,
+    u: i32,
+) -> Option<u64> {
+    let l = g.list;
+    if !l.contains(px, py) {
+        return None;
+    }
+    let (cx, cy, cw, ch) = cancel_in_row(l.w, u);
+    list.iter().enumerate().find_map(|(i, t)| {
+        let ry = l.y + i as i32 * (ROW_H + ROW_GAP) * u - scroll;
+        let r = Rect {
+            x: l.x + cx,
+            y: ry + cy,
+            w: cw,
+            h: ch,
+        };
+        (t.state == TransferState::Running && r.contains(px, py)).then_some(t.id)
+    })
+}
+
 fn draw_row(c: &mut Canvas, t: &Transfer, x: i32, y: i32, w: i32, u: i32) {
     let uf = u as f32;
     let h = ROW_H * u;
@@ -383,8 +414,23 @@ fn draw_row(c: &mut Canvas, t: &Transfer, x: i32, y: i32, w: i32, u: i32) {
     let ly = y + 60 * u;
     let pct_s = format!("{pct}%");
     let pw_s = width_px(&pct_s, 11.0 * uf, true);
-    let status = fit_px(&status, w - 40 * u - pw_s, 11.0 * uf, true);
+    let running = t.state == TransferState::Running;
+    let room = if running { 100 * u } else { 0 };
+    let status = fit_px(&status, w - 40 * u - pw_s - room, 11.0 * uf, true);
     c.text_px(x + 12 * u, ly, &status, 11.0 * uf, DIM, true);
+    if running {
+        let (cx, cy, cw, ch) = cancel_in_row(w, u);
+        c.rrect(x + cx, y + cy, cw, ch, 5 * u, mix(RAISED, DANGER, 0.18));
+        let lw = width_px("Cancel", 10.5 * uf, false);
+        c.text_px(
+            x + cx + (cw - lw) / 2,
+            y + cy + ch / 2,
+            "Cancel",
+            10.5 * uf,
+            DANGER,
+            false,
+        );
+    }
     c.text_px(x + w - 12 * u - pw_s, ly, &pct_s, 11.0 * uf, bar_col, true);
 }
 
@@ -411,6 +457,34 @@ mod tests {
         let (card, close) = security_geom(1280, 40, 1);
         assert!(card.x + card.w <= 1280 && card.y >= 40);
         assert!(card.contains(f64::from(close.x + 5), f64::from(close.y + 5)));
+        // the Cancel link of a running row is hit; a finished row has none
+        let rows = vec![
+            Transfer {
+                id: 7,
+                name: "a".into(),
+                upload: true,
+                total: 10,
+                done: 5,
+                state: TransferState::Running,
+            },
+            Transfer {
+                id: 8,
+                name: "b".into(),
+                upload: true,
+                total: 10,
+                done: 10,
+                state: TransferState::Done,
+            },
+        ];
+        let (cx, cy, cw, ch) = cancel_in_row(g.list.w, 1);
+        let at = |row: i32| {
+            (
+                f64::from(g.list.x + cx + cw / 2),
+                f64::from(g.list.y + row * (ROW_H + ROW_GAP) + cy + ch / 2),
+            )
+        };
+        assert_eq!(panel_cancel_at(&g, &rows, 0, at(0).0, at(0).1, 1), Some(7));
+        assert_eq!(panel_cancel_at(&g, &rows, 0, at(1).0, at(1).1, 1), None);
         assert_eq!(size(18_841), "18.4 KB");
         assert_eq!(size(117_440_512), "112.0 MB");
     }

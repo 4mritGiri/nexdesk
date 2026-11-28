@@ -2276,6 +2276,21 @@ impl ApplicationHandler<UserEvent> for App {
                         if on_close {
                             self.live.card_until = None;
                         }
+                        let cancel = self.panel_geom(self.transfers().len()).and_then(|g| {
+                            chrome::panel_cancel_at(
+                                &g,
+                                &self.transfers(),
+                                self.files_scroll,
+                                self.cursor.0,
+                                self.cursor.1,
+                                self.ui_scale(),
+                            )
+                        });
+                        if let (Some(id), Some(c)) = (cancel, self.clipboard.as_ref()) {
+                            if c.transfers().cancel(id) {
+                                self.show_toast("Transfer cancelled");
+                            }
+                        }
                         match panel {
                             PanelHit::Close => self.files_open = false,
                             PanelHit::Send => self.pick_files(),

@@ -141,6 +141,14 @@ pub fn spawn_file_server(sink: Sink, transfers: Transfers) -> Sender<FileJob> {
             // Upload progress: one transfer per (offered table, file index) the server reads.
             let mut ids: std::collections::HashMap<(usize, i32), u64> = Default::default();
             while let Ok(job) = rx.recv() {
+                // A cancelled upload: refuse further reads, so the paste on the remote stops.
+                let key = (Arc::as_ptr(&job.table) as usize, job.request.index);
+                if ids.get(&key).is_some_and(|id| transfers.is_cancelled(*id)) {
+                    sink(ClipboardMessage::SendFileContentsResponse(
+                        FileContentsResponse::new_error(job.request.stream_id),
+                    ));
+                    continue;
+                }
                 let resp = serve(&job, &mut open);
                 track_upload(&job, &resp, &transfers, &mut ids);
                 sink(ClipboardMessage::SendFileContentsResponse(resp));
@@ -183,7 +191,7 @@ fn track_upload(
     }
     let done = r.position + resp.data().len() as u64;
     transfers.progress(id, done);
-    if done >= entry.size {
+    if done >= entry.size && !transfers.is_cancelled(id) {
         ids.remove(&key);
     }
 }

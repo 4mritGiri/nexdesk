@@ -20,6 +20,9 @@ pub(super) fn shortcut_sections() -> Vec<(&'static str, Vec<(&'static str, &'sta
                     "Confirm in a text field; closes this information window",
                 ),
                 ("Tab / Shift+Tab", "Move between fields"),
+                ("Ctrl+K", "Command palette (search connections and actions)"),
+                ("Ctrl+N", "New connection"),
+                ("Ctrl+I", "Import .rdp files"),
             ],
         ),
         (

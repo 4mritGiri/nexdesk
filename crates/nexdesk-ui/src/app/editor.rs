@@ -143,6 +143,8 @@ impl NexDeskApp {
             self.user_menu_open = false;
         } else if self.card_menu.is_some() {
             self.card_menu = None;
+        } else if self.sort_menu_open {
+            self.sort_menu_open = false;
         } else if self.menu_open {
             self.menu_open = false;
         } else if self.password_dialog {

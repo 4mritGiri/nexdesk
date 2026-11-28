@@ -42,6 +42,8 @@ struct Inner {
     list: Vec<Transfer>,
     /// One-line message for the UI (e.g. "Saved 3 items to ~/Downloads"), taken once.
     notice: Option<String>,
+    /// Transfers the user cancelled; their readers and writers stop at the next chunk.
+    cancelled: std::collections::HashSet<u64>,
 }
 
 /// Shared transfer registry (cheap to clone).
@@ -87,6 +89,9 @@ impl Transfers {
 
     pub fn finish(&self, id: u64, result: Result<(), String>) {
         self.with(|i| {
+            if i.cancelled.contains(&id) {
+                return; // stays "cancelled"
+            }
             if let Some(t) = i.list.iter_mut().find(|t| t.id == id) {
                 t.state = match result {
                     Ok(()) => {
@@ -97,6 +102,22 @@ impl Transfers {
                 };
             }
         })
+    }
+
+    /// Stop transfer `id` (from the panel). Returns false when it is not running.
+    pub fn cancel(&self, id: u64) -> bool {
+        self.with(|i| match i.list.iter_mut().find(|t| t.id == id) {
+            Some(t) if t.state == TransferState::Running => {
+                t.state = TransferState::Failed("cancelled".into());
+                i.cancelled.insert(id);
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub fn is_cancelled(&self, id: u64) -> bool {
+        self.with(|i| i.cancelled.contains(&id))
     }
 
     pub fn notify(&self, msg: impl Into<String>) {
@@ -138,5 +159,12 @@ mod tests {
         assert!(t.take_notice().is_none());
         t.clear_finished();
         assert!(t.snapshot().is_empty());
+        let c = t.start("c.iso", true, 100);
+        assert!(t.cancel(c) && t.is_cancelled(c) && !t.cancel(c));
+        t.finish(c, Ok(()));
+        assert_eq!(
+            t.snapshot()[0].state,
+            TransferState::Failed("cancelled".into())
+        );
     }
 }

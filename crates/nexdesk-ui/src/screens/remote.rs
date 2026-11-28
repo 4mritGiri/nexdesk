@@ -396,30 +396,30 @@ pub fn remote_view(
             chips
         });
 
-    // Top badge
-    let tunnel_badge = div().flex().justify_end().child(
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .h(px(28.))
-            .rounded_full()
-            .bg(ok_soft())
-            .text_xs()
-            .text_color(ok())
-            .child(ico("shield", 12., ok()))
-            .child("Direct TLS 1.3 Tunnel"),
-    );
-
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap_4()
-        .child(tunnel_badge)
         .child(div().flex().flex_wrap().gap_4().child(left).child(right))
         .child(quick_connects)
+}
+
+/// Badge at the right of the page title (same line as "Instant Remote Control").
+pub fn tunnel_badge() -> gpui::AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .h(px(28.))
+        .rounded_full()
+        .bg(ok_soft())
+        .text_xs()
+        .text_color(ok())
+        .child(ico("shield", 12., ok()))
+        .child("Direct TLS 1.3 Tunnel")
+        .into_any_element()
 }
 
 /// Modal dialog for trusting a remote fingerprint or accepting incoming files / control requests.

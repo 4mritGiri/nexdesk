@@ -56,7 +56,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 | Feature | Feasibility | Status | How |
 |---|---|---|---|
 | Transfer progress in toolbar (bar, speed, 2 px strip when hidden, done toast) | Medium | **Done (unverified)** | File Transfers panel with per-file progress; while the panel and bar are hidden a 2 px strip along the top shows overall progress; "finished"/"failed" message when it ends |
-| Transfers manager (list, pause/resume/cancel, priority, open folder) | Medium | **Planned P2** | queue in `nexdesk-clipboard`; CLIPRDR gives single outstanding paste, so queue is serial by protocol |
+| Transfers manager (list, pause/resume/cancel, priority, open folder) | Medium | **Partly done**: list and per-file **Cancel** (uploads refuse further reads, downloads stop and delete the partial file); pause/resume, priority and open folder still **Planned P2** | queue in `nexdesk-clipboard`; CLIPRDR gives single outstanding paste, so queue is serial by protocol |
 | Resume after network drop | Hard | **Planned P3** | CLIPRDR has no resume; only possible for *downloads* via ranged `FileContentsRequest` plus a `.state` file; uploads restart. Custom resume protocol is not possible over stock RDP |
 | Collision dialog (overwrite / keep both / skip / newer) | Medium | **Planned P2** | applies to Windows→Linux staging; for Linux→Windows Explorer itself asks |
 | Clipboard history (last 5 items) | Medium | **Done (unverified against a server)** | texts that crossed the session in either direction, newest first, memory only (wiped on drop, never logged); ⋯ menu → pick one to put it on the remote clipboard for Ctrl+V, or clear (`history.rs`) |

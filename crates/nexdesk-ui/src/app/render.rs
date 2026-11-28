@@ -150,7 +150,15 @@ impl Render for NexDeskApp {
                 .flex()
                 .flex_col()
                 .gap_4()
-                .child(page_header(title, subtitle, Vec::new()))
+                .child(page_header(
+                    title,
+                    subtitle,
+                    if self.nav.screen == Screen::Remote {
+                        vec![crate::screens::remote::tunnel_badge()]
+                    } else {
+                        Vec::new()
+                    },
+                ))
                 .child(content)
                 .into_any_element(),
             None => content,
@@ -176,6 +184,12 @@ impl Render for NexDeskApp {
             on_connections: self.nav.screen == Screen::Connections,
             searchable: self.nav.screen.searchable(),
             menu_open: self.menu_open,
+            sort_open: self.sort_menu_open,
+            sorted: self.tables.sort("connections", None).is_some(),
+            selected: self
+                .selected_profile
+                .and_then(|i| self.state.profiles.get(i))
+                .map(|p| (p.name.clone(), p.require_nla || p.zero_trust)),
         };
 
         let client = matches!(window.window_decorations(), Decorations::Client { .. });
@@ -273,6 +287,9 @@ impl Render for NexDeskApp {
         }
         if self.menu_open {
             main = main.child(menu_popover(cx));
+        }
+        if self.sort_menu_open {
+            main = main.child(sort_popover(self.tables.sort("connections", None), cx));
         }
         if self.user_menu_open {
             main = main.child(user_menu_popover(
@@ -402,6 +419,10 @@ impl Render for NexDeskApp {
             .on_action(cx.listener(|this, _: &AppCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &AppNewConnection, window, cx| {
+                this.open_editor_new(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AppImport, _window, cx| this.import_rdp_dialog(cx)))
             // Solid layer under everything, so nothing from the desktop shows through the window.
             .child(
                 div()
@@ -505,86 +526,228 @@ pub(super) fn menu_item(
         .child(div().text_xs().text_color(muted()).child(shortcut))
 }
 
-pub(super) fn menu_popover(cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+/// One row of the header "⋯" menu: icon, label, shortcut.
+#[allow(clippy::too_many_arguments)]
+fn menu_row(
+    id: &'static str,
+    icon: &'static str,
+    tint: gpui::Rgba,
+    label: &'static str,
+    label_color: gpui::Rgba,
+    shortcut: &'static str,
+    cx: &mut Context<NexDeskApp>,
+    f: fn(&mut NexDeskApp, &mut Window, &mut Context<NexDeskApp>),
+) -> impl IntoElement {
     div()
-        .id("menu-backdrop")
+        .id(id)
+        .h(px(36.))
+        .px(px(10.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .text_size(px(13.5))
+        .text_color(label_color)
+        .cursor_pointer()
+        .hover(|s| s.bg(row_hover()))
+        .on_click(cx.listener(move |this, _e, w, cx| {
+            this.menu_open = false;
+            f(this, w, cx);
+            cx.notify();
+        }))
+        .child(ico(icon, 16., tint))
+        .child(div().flex_1().child(label))
+        .when(!shortcut.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(px(11.5))
+                    .font_family("Monospace")
+                    .text_color(dim())
+                    .child(shortcut),
+            )
+        })
+}
+
+fn menu_divider() -> impl IntoElement {
+    div().h(px(1.)).my(px(5.)).mx(px(4.)).bg(border())
+}
+
+/// Popover card under a header button (`right` = distance from the window's right edge).
+fn header_popover(
+    id: &'static str,
+    right: f32,
+    width: f32,
+    cx: &mut Context<NexDeskApp>,
+) -> (gpui::Stateful<gpui::Div>, gpui::Div) {
+    let backdrop = div()
+        .id(id)
         .absolute()
         .inset_0()
         .occlude()
         .on_click(cx.listener(|this, _e, _w, cx| {
             this.menu_open = false;
+            this.sort_menu_open = false;
             cx.notify();
-        }))
-        .child(
+        }));
+    let card = div()
+        .absolute()
+        .top(px(52.))
+        .right(px(right))
+        .w(px(width))
+        .p(px(6.))
+        .rounded(px(12.))
+        .bg(popover())
+        .border_1()
+        .border_color(border())
+        .shadow_lg()
+        .flex()
+        .flex_col();
+    (backdrop, card)
+}
+
+pub(super) fn menu_popover(cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+    let (backdrop, card) = header_popover("menu-backdrop", 12., 236., cx);
+    backdrop.child(
+        card.child(menu_row(
+            "m-cmd",
+            "command",
+            icon(),
+            "Command Palette",
+            text(),
+            "⌘K",
+            cx,
+            |this, w, cx| this.toggle_command_palette(w, cx),
+        ))
+        .child(menu_row(
+            "m-new",
+            "plus-circle",
+            icon(),
+            "New Connection",
+            text(),
+            "⌘N",
+            cx,
+            |this, w, cx| this.open_editor_new(w, cx),
+        ))
+        .child(menu_row(
+            "m-import",
+            "file-import",
+            icon(),
+            "Import .rdp Profile",
+            text(),
+            "⌘I",
+            cx,
+            |this, _w, cx| this.import_rdp_dialog(cx),
+        ))
+        .child(menu_divider())
+        .child(menu_row(
+            "m-wol",
+            "power",
+            warn(),
+            "Broadcast Wake-on-LAN",
+            warn(),
+            "",
+            cx,
+            |this, _w, cx| this.broadcast_wol(cx),
+        ))
+        .child(menu_row(
+            "m-ping",
+            "activity",
+            ok(),
+            "Ping All Subnets",
+            ok(),
+            "",
+            cx,
+            |this, _w, cx| this.ping_all_subnets(cx),
+        ))
+        .child(menu_divider())
+        .child(menu_row(
+            "m-prefs",
+            "settings",
+            icon(),
+            "Preferences",
+            text(),
+            "⌘,",
+            cx,
+            |this, _w, cx| this.navigate(Screen::Settings, cx),
+        ))
+        .child(menu_row(
+            "m-keys",
+            "keyboard",
+            icon(),
+            "Keyboard Shortcuts",
+            text(),
+            "",
+            cx,
+            |this, _w, _cx| this.info_dialog = Some(InfoDialog::Shortcuts),
+        ))
+        .child(menu_row(
+            "m-about",
+            "info",
+            icon(),
+            "About NexDesk",
+            text(),
+            "",
+            cx,
+            |this, _w, _cx| this.info_dialog = Some(InfoDialog::About),
+        )),
+    )
+}
+
+/// Header sort button: how the connection cards and table are ordered.
+pub(super) fn sort_popover(
+    current: Option<crate::components::table::TableSort>,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    const BY: [(&str, &str, &str); 5] = [
+        ("name", "Name", "sort"),
+        ("endpoint", "Address", "network"),
+        ("group", "Address book", "layers"),
+        ("latency", "Response time", "activity"),
+        ("keychain", "Saved password first", "key"),
+    ];
+    let (backdrop, card) = header_popover("sort-backdrop", 62., 230., cx);
+    let mut card = card.child(
+        div()
+            .px(px(10.))
+            .pt(px(4.))
+            .pb(px(6.))
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(dim())
+            .child("SORT CONNECTIONS BY"),
+    );
+    for (col, label, glyph) in BY {
+        let on = current.filter(|s| s.col == col);
+        card = card.child(
             div()
-                .absolute()
-                .top(px(54.))
-                .right(px(12.))
-                .w(px(260.))
-                .p_1()
-                .rounded(px(12.))
-                .bg(popover())
-                .border_1()
-                .border_color(border())
-                .shadow_lg()
+                .id(SharedString::from(format!("sort-{col}")))
+                .h(px(34.))
+                .px(px(10.))
+                .rounded(px(8.))
                 .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("m-cmd")
-                        .h(px(34.))
-                        .px_3()
-                        .rounded(px(8.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_sm()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(row_hover()))
-                        .on_click(cx.listener(|this, _e, w, cx| {
-                            this.toggle_command_palette(w, cx);
-                        }))
-                        .child("Command Palette")
-                        .child(div().text_xs().text_color(muted()).child("⌘K")),
-                )
-                .child(menu_item(
-                    "m-new",
-                    "New Connection",
-                    "⌘N",
-                    cx,
-                    |this, cx| this.navigate(Screen::Connections, cx),
+                .items_center()
+                .gap(px(12.))
+                .text_size(px(13.5))
+                .text_color(if on.is_some() { accent_hover() } else { text() })
+                .cursor_pointer()
+                .hover(|s| s.bg(row_hover()))
+                .on_click(cx.listener(move |this, _e, _w, cx| this.sort_connections(col, cx)))
+                .child(ico(
+                    glyph,
+                    16.,
+                    if on.is_some() { accent_hover() } else { icon() },
                 ))
-                .child(menu_item(
-                    "m-import",
-                    "Import .rdp Profile",
-                    "⌘I",
-                    cx,
-                    |_, _| {},
-                ))
-                .child(div().h(px(1.)).my_1().mx_2().bg(border()))
-                .child(menu_item(
-                    "m-wol",
-                    "Broadcast Wake-on-LAN",
-                    "",
-                    cx,
-                    |_, _| {},
-                ))
-                .child(menu_item("m-ping", "Ping All Subnets", "", cx, |_, _| {}))
-                .child(div().h(px(1.)).my_1().mx_2().bg(border()))
-                .child(menu_item("m-prefs", "Preferences", "", cx, |this, cx| {
-                    this.navigate(Screen::Settings, cx)
-                }))
-                .child(menu_item(
-                    "m-keys",
-                    "Keyboard Shortcuts",
-                    "",
-                    cx,
-                    |this, _| this.info_dialog = Some(InfoDialog::Shortcuts),
-                ))
-                .child(menu_item("m-about", "About NexDesk", "", cx, |this, _| {
-                    this.info_dialog = Some(InfoDialog::About)
-                })),
-        )
+                .child(div().flex_1().child(label))
+                .when_some(on, |d, s| {
+                    d.child(ico(
+                        if s.asc { "chevron-up" } else { "chevron-down" },
+                        14.,
+                        accent_hover(),
+                    ))
+                }),
+        );
+    }
+    backdrop.child(card)
 }
 
 pub(super) fn user_menu_popover(

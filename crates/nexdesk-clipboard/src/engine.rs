@@ -1056,7 +1056,9 @@ impl DownloadCtx {
                 .map_err(|e| fail(format!("cannot create {path:?}: {e}")))?;
             let mut pos = 0u64;
             while pos < size {
-                if self.cancel.load(Ordering::Relaxed) {
+                if self.cancel.load(Ordering::Relaxed) || self.transfers.is_cancelled(tid) {
+                    drop(out);
+                    let _ = std::fs::remove_file(&path); // no half-written file is left behind
                     return Err(fail("cancelled".into()));
                 }
                 let want = (size - pos).min(CHUNK) as u32;

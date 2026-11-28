@@ -1155,7 +1155,12 @@ pub fn connection_view(
         .into_any_element()
     } else if grid_view {
         let mut grid = div().w_full().flex().flex_wrap().gap_4();
-        for (i, p) in &filtered {
+        // The header's sort menu orders the cards the same way as the table.
+        let mut ordered = filtered.clone();
+        if let Some(s) = x.tables.sort(TABLE, None) {
+            ordered.sort_by(|(_, a), (_, b)| s.apply(cmp_profiles(a, b, s.col, x)));
+        }
+        for (i, p) in &ordered {
             grid = grid.child(profile_tile(
                 *i,
                 p,

@@ -1,6 +1,7 @@
 //! Application root: state of the manager window and its navigation.
 //! Feature code lives in the sibling modules (`vault`, `remote`, `editor`, `connect`, ...).
 
+mod actions;
 mod clients;
 mod confirm;
 mod connect;
@@ -77,7 +78,9 @@ gpui::actions!(
         AppConfirm,
         AppCommandPalette,
         AppTabNext,
-        AppTabPrev
+        AppTabPrev,
+        AppNewConnection,
+        AppImport
     ]
 );
 
@@ -168,6 +171,8 @@ pub struct NexDeskApp {
     pub(crate) keyring: Option<crate::keyring::Keyring>,
     /// First start: ask where connection passwords should be saved.
     pub(crate) store_wizard: bool,
+    /// Header sort menu is open.
+    pub(crate) sort_menu_open: bool,
     vault_dialog: Option<VaultDlg>,
     vault_pw1: Entity<TextInput>,
     vault_pw2: Entity<TextInput>,
@@ -344,6 +349,7 @@ impl NexDeskApp {
                 .unwrap_or_else(AddressBooks::in_memory),
             book_sel: None,
             book_picker: false,
+            sort_menu_open: false,
             keyring: (prefs.password_store == nexdesk_core::settings::PasswordStore::Keyring)
                 .then(crate::keyring::Keyring::open),
             store_wizard: prefs.password_store == nexdesk_core::settings::PasswordStore::Ask

@@ -103,6 +103,11 @@ pub struct HeaderState {
     pub on_connections: bool,
     pub searchable: bool,
     pub menu_open: bool,
+    pub sort_open: bool,
+    /// The connections have a chosen order.
+    pub sorted: bool,
+    /// Selected connection: (name, strict security).
+    pub selected: Option<(String, bool)>,
 }
 
 /// Render the top header bar.
@@ -260,23 +265,28 @@ pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -
                 )),
         )
         .child(centre)
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_3()
-                .h(px(28.))
-                .rounded_full()
-                .bg(ok_soft())
-                .border_1()
-                .border_color(border())
-                .text_xs()
-                .text_color(ok())
-                .child(ico("shield", 12., ok()))
-                .child("Prod-KTM"),
-        )
+        .when_some(h.selected.clone(), |d, (name, strict)| {
+            let tint = if strict { ok() } else { muted() };
+            d.child(
+                div()
+                    .flex_none()
+                    .max_w(px(180.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(12.))
+                    .h(px(30.))
+                    .rounded(px(9.))
+                    .bg(panel_2())
+                    .border_1()
+                    .border_color(border())
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(text())
+                    .child(ico("shield", 14., tint))
+                    .child(div().truncate().child(name)),
+            )
+        })
         .child(
             div()
                 .flex_none()
@@ -309,6 +319,18 @@ pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -
                     },
                 )),
         )
+        .child(hbtn(
+            "h-sort",
+            "sort",
+            h.on_connections,
+            h.sort_open || (h.on_connections && h.sorted),
+            cx,
+            |this, _w, cx| {
+                this.sort_menu_open = !this.sort_menu_open;
+                this.menu_open = false;
+                cx.notify();
+            },
+        ))
         .child(hbtn(
             "h-menu",
             "menu",
