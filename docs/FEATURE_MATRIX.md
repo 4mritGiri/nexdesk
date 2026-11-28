@@ -59,7 +59,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 | Transfers manager (list, pause/resume/cancel, priority, open folder) | Medium | **Planned P2** | queue in `nexdesk-clipboard`; CLIPRDR gives single outstanding paste, so queue is serial by protocol |
 | Resume after network drop | Hard | **Planned P3** | CLIPRDR has no resume; only possible for *downloads* via ranged `FileContentsRequest` plus a `.state` file; uploads restart. Custom resume protocol is not possible over stock RDP |
 | Collision dialog (overwrite / keep both / skip / newer) | Medium | **Planned P2** | applies to Windows→Linux staging; for Linux→Windows Explorer itself asks |
-| Clipboard history (last 5 items) | Medium | **Planned P2** | ring buffer in engine, picker in toolbar |
+| Clipboard history (last 5 items) | Medium | **Done (unverified against a server)** | texts that crossed the session in either direction, newest first, memory only (wiped on drop, never logged); ⋯ menu → pick one to put it on the remote clipboard for Ctrl+V, or clear (`history.rs`) |
 | Compression (zstd/lz4) | Hard | **Out of scope** | CLIPRDR payload format is fixed by the server; nothing to negotiate. RDP transport compression is separate and already negotiated |
 | Drive redirection (RDPDR) | Hard | **Planned P3** | needs IronRDP `rdpdr` backend; Linux folder shared as `\\tsclient\name` |
 | Mount remote folder in Nautilus | Hard | **Out of scope** | would need FUSE plus an SMB/RDPDR bridge; use drive redirection instead |
@@ -99,7 +99,7 @@ Feasibility column: **Easy** (days, client only) · **Medium** (1–3 weeks) · 
 | Audio, printers, USB | Hard | **Planned P3/P4** | IronRDP `rdpsnd` first |
 | RD Gateway | Hard | **Blocked** | upstream gateway support |
 | NAT hole punching / relay (native protocol) | Infra | **Out of scope** | needs a signaling+relay server and a different (non-RDP-listener) agent on the target. Recommended instead: SSH jump host (P2) or WireGuard/Tailscale; revisit only if you want to operate infrastructure |
-| VPN control (bring up a NetworkManager VPN before RDP, wait until reachable, optionally bring down after) | Medium | **Planned P2** | `nmcli connection up/down`, polkit (no sudo), credentials stay in NetworkManager/keyring; never falls back to a direct connection if the VPN fails. Vendor-only clients (AnyConnect etc.) via the pre/post command (P1) |
+| VPN control (bring up a NetworkManager VPN before RDP, wait until reachable, optionally bring down after) | Medium | **Done (not tried against a live VPN)** | editor → Advanced → VPN (NetworkManager VPN and WireGuard profiles, stored by UUID); the session window runs `nmcli connection up uuid …`, shows "Connecting the VPN", waits up to 30 s for the computer, never connects without the VPN; "Disconnect VPN afterwards" only when NexDesk brought it up and the last tab using it closes. Only read from NexDesk's own store (`vpn.rs`, `vpnuse.rs`). Original notes: | `nmcli connection up/down`, polkit (no sudo), credentials stay in NetworkManager/keyring; never falls back to a direct connection if the VPN fails. Vendor-only clients (AnyConnect etc.) via the pre/post command (P1) |
 | VNC and SSH protocols | Hard | **Out of scope for now** | NexDesk is an RDP client; the profile format stays protocol-tagged so it can be added later |
 
 ## 6. Packaging and quality

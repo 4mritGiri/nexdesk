@@ -367,6 +367,34 @@ pub(super) fn editor_dialog(
         })
         .collect();
 
+    let vpn_label = if ed.vpn.is_empty() {
+        "None (connect directly)".to_string()
+    } else {
+        ed.vpns
+            .iter()
+            .find(|v| v.uuid == ed.vpn)
+            .map_or_else(|| "Unknown VPN (removed?)".to_string(), |v| v.name.clone())
+    };
+    let mut vpn_options: Vec<gpui::AnyElement> = vec![form_select_option(
+        "vpn-none",
+        "None (connect directly)",
+        ed.vpn.is_empty(),
+        Box::new(cx.listener(|this, _e, _w, cx| this.set_editor_vpn(String::new(), cx))),
+    )];
+    for v in &ed.vpns {
+        let uuid = v.uuid.clone();
+        vpn_options.push(form_select_option(
+            format!("vpn-{}", v.uuid),
+            if v.kind == "wireguard" {
+                format!("{} (WireGuard)", v.name)
+            } else {
+                v.name.clone()
+            },
+            ed.vpn == v.uuid,
+            Box::new(cx.listener(move |this, _e, _w, cx| this.set_editor_vpn(uuid.clone(), cx))),
+        ));
+    }
+
     let mut group_options: Vec<gpui::AnyElement> = vec![form_select_option(
         "group-none",
         "No group",
@@ -623,6 +651,41 @@ pub(super) fn editor_dialog(
                                     this.toggle_editor_dropdown("fps", cx);
                                 })),
                                 fps_options,
+                            )),
+                    )
+                    .child(
+                        form_row()
+                            .child(form_icon_select(
+                                "ed-vpn",
+                                "shield",
+                                ok(),
+                                "VPN",
+                                if ed.vpns.is_empty() {
+                                    "No VPN found in NetworkManager. Add one in Settings → \
+                                     Network, then reopen this dialog."
+                                } else {
+                                    "Connect this NetworkManager VPN first and wait until the \
+                                     computer answers. If the VPN fails, NexDesk does not connect."
+                                },
+                                vpn_label,
+                                ed.open_dropdown == Some("vpn"),
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_dropdown("vpn", cx);
+                                })),
+                                vpn_options,
+                            ))
+                            .child(form_icon_checkbox(
+                                "ed-vpn-down",
+                                "plug-off",
+                                muted(),
+                                "Disconnect VPN afterwards",
+                                "After the last session using it closes, and only if NexDesk \
+                                 connected it.",
+                                ed.vpn_down_after && !ed.vpn.is_empty(),
+                                !ed.vpn.is_empty(),
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_flag("vpn-down", cx);
+                                })),
                             )),
                     )
                     .child(

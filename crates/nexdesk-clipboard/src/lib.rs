@@ -7,6 +7,7 @@
 mod convert;
 mod engine;
 mod files;
+pub mod history;
 pub mod progress;
 pub mod transport;
 #[cfg(unix)]
@@ -26,6 +27,7 @@ use ironrdp_cliprdr::pdu::{
 
 use crate::engine::{EngineHandle, EngineMsg};
 use crate::transport::{Transport, TransportEvent};
+pub use history::{History, HistoryItem};
 pub use progress::{Transfer, TransferState, Transfers};
 
 /// Where clipboard messages for the RDP session go (typically `RdpInputEvent::Clipboard`).
@@ -40,6 +42,8 @@ pub struct Config {
     pub prefetch_limit: u64,
     /// Live transfer list shown by the session window.
     pub transfers: Transfers,
+    /// Last texts copied in either direction (memory only).
+    pub history: History,
 }
 
 impl Default for Config {
@@ -53,6 +57,7 @@ impl Default for Config {
             staging_root: cache.join("nexdesk").join("clipboard"),
             prefetch_limit: 64 * 1024 * 1024,
             transfers: Transfers::default(),
+            history: History::default(),
         }
     }
 }
@@ -69,6 +74,7 @@ pub struct LinuxClipboard {
 pub struct ClipboardHandle {
     current: Arc<Mutex<Option<Sender<EngineMsg>>>>,
     transfers: Transfers,
+    history: History,
 }
 
 impl ClipboardHandle {
@@ -94,6 +100,20 @@ impl ClipboardHandle {
     pub fn transfers(&self) -> &Transfers {
         &self.transfers
     }
+
+    /// Texts recently copied in either direction.
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// Put `text` on the remote clipboard (until something new is copied), ready for Ctrl+V
+    /// there. Returns false when no clipboard session is active.
+    pub fn offer_text(&self, text: String) -> bool {
+        match self.current.lock().ok().and_then(|g| g.clone()) {
+            Some(tx) => tx.send(EngineMsg::OfferText(text)).is_ok(),
+            None => false,
+        }
+    }
 }
 
 impl LinuxClipboard {
@@ -109,6 +129,7 @@ impl LinuxClipboard {
         ClipboardHandle {
             current: self.current.clone(),
             transfers: self.cfg.transfers.clone(),
+            history: self.cfg.history.clone(),
         }
     }
 

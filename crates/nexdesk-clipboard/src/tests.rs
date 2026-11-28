@@ -74,6 +74,7 @@ fn rig(tag: &str) -> Rig {
         staging_root: root.join("stage"),
         prefetch_limit: 1024 * 1024,
         transfers: Default::default(),
+        history: Default::default(),
     };
     let backend = build_backend(cfg, sink, move |events| {
         *slot.lock().unwrap() = Some(events);
@@ -546,6 +547,7 @@ fn initial_empty_format_list_encodes_with_the_real_cliprdr_channel() {
             staging_root: tmp("init").join("s"),
             prefetch_limit: 0,
             transfers: Default::default(),
+            history: Default::default(),
         },
         sink,
         |_| Some(Box::new(Mock(Calls::default()))),

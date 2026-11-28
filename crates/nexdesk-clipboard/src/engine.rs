@@ -54,6 +54,8 @@ pub(crate) enum EngineMsg {
         reply: Reply,
     },
     OfferFiles(Vec<PathBuf>),
+    /// Offer this text to the remote clipboard (clipboard history).
+    OfferText(String),
     /// Save the remote clipboard's files into this local directory.
     SaveTo(PathBuf),
     DownloadDone {
@@ -230,6 +232,9 @@ struct Engine {
     reads: HashMap<u64, ReadPurpose>,
     local_targets: Vec<String>,
     local_files: Option<Arc<LocalTable>>,
+    /// Text offered from the clipboard history; answers the server's text requests until the
+    /// local clipboard changes.
+    offered_text: Option<String>,
     locks: HashMap<u32, Arc<LocalTable>>,
 
     // remote -> local
@@ -276,6 +281,7 @@ pub(crate) fn spawn_with(
         reads: HashMap::new(),
         local_targets: Vec::new(),
         local_files: None,
+        offered_text: None,
         locks: HashMap::new(),
         gen: 0,
         remote: RemoteFormats::default(),
@@ -396,6 +402,13 @@ impl Engine {
                     self.offer_table(table);
                 }
             }
+            EngineMsg::OfferText(text) => {
+                self.local_files = None;
+                self.offered_text = Some(text);
+                self.send(ClipboardMessage::SendInitiateCopy(vec![
+                    ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT),
+                ]));
+            }
             EngineMsg::SaveTo(dir) => self.save_to_dir(dir),
             EngineMsg::DownloadDone { gen, result } => {
                 if gen == self.gen {
@@ -441,6 +454,7 @@ impl Engine {
         match ev {
             TransportEvent::OwnerChanged(targets) => {
                 self.local_targets = targets.clone();
+                self.offered_text = None;
                 if targets.is_empty() {
                     return;
                 }
@@ -479,6 +493,7 @@ impl Engine {
                                 } else {
                                     String::from_utf8_lossy(&bytes).into_owned()
                                 };
+                                self.cfg.history.push(&s, false);
                                 FormatDataResponse::new_data(convert::text_to_rdp(&s))
                             }
                             Ok(bytes) if format == ClipboardFormatId::CF_DIB => {
@@ -536,6 +551,15 @@ impl Engine {
     }
 
     fn on_format_data_request(&mut self, format: ClipboardFormatId) {
+        if format == ClipboardFormatId::CF_UNICODETEXT {
+            if let Some(t) = &self.offered_text {
+                let data = convert::text_to_rdp(t);
+                self.send(ClipboardMessage::SendFormatData(
+                    FormatDataResponse::new_data(data),
+                ));
+                return;
+            }
+        }
         let target = if format == ClipboardFormatId::CF_UNICODETEXT {
             TEXT_TARGETS
                 .iter()
@@ -697,14 +721,21 @@ impl Engine {
         if job.gen == self.gen {
             match job.kind {
                 PasteKind::Text { unicode } => {
-                    self.text = if error {
-                        Slot::Failed
-                    } else if unicode {
-                        Slot::Ready(convert::text_from_rdp(&data).into_bytes())
-                    } else {
-                        let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
-                        let s: String = data[..end].iter().map(|&b| b as char).collect();
-                        Slot::Ready(s.replace("\r\n", "\n").into_bytes())
+                    let text = (!error).then(|| {
+                        if unicode {
+                            convert::text_from_rdp(&data)
+                        } else {
+                            let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+                            let s: String = data[..end].iter().map(|&b| b as char).collect();
+                            s.replace("\r\n", "\n")
+                        }
+                    });
+                    if let Some(t) = &text {
+                        self.cfg.history.push(t, true);
+                    }
+                    self.text = match text {
+                        Some(t) => Slot::Ready(t.into_bytes()),
+                        None => Slot::Failed,
                     };
                 }
                 PasteKind::Image => {

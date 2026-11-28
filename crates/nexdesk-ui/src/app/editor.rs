@@ -98,11 +98,15 @@ impl NexDeskApp {
                 || p.dynamic_resize
                 || p.color_depth != 0
                 || p.max_fps != 0
-                || !p.ssh_tunnel.is_empty(),
+                || !p.ssh_tunnel.is_empty()
+                || !p.vpn.is_empty(),
             speed: p.speed,
             color_depth: p.color_depth,
             max_fps: p.max_fps,
             ssh,
+            vpn: p.vpn.clone(),
+            vpn_down_after: p.vpn_down_after,
+            vpns: nexdesk_core::vpn::list(),
             open_dropdown: None,
             group_initial: group.clone(),
             group,
@@ -206,6 +210,7 @@ impl NexDeskApp {
                 "dynamic-resize" => ed.dynamic_resize = !ed.dynamic_resize,
                 "require-nla" => ed.require_nla = !ed.require_nla,
                 "zero-trust" => ed.zero_trust = !ed.zero_trust,
+                "vpn-down" => ed.vpn_down_after = !ed.vpn_down_after,
                 "save-password" if ed.vault_unlocked => ed.save_password = !ed.save_password,
                 "speed-lan" => ed.speed = Speed::Lan,
                 "speed-balanced" => ed.speed = Speed::Balanced,
@@ -251,6 +256,16 @@ impl NexDeskApp {
             ed.speed = speed;
             ed.open_dropdown = None;
         }
+        cx.notify();
+    }
+
+    /// VPN picked in the editor (empty = none).
+    pub(super) fn set_editor_vpn(&mut self, uuid: String, cx: &mut Context<Self>) {
+        if let Some(ed) = self.editor.as_mut() {
+            ed.vpn = uuid;
+            ed.open_dropdown = None;
+        }
+        self.save_editor(cx);
         cx.notify();
     }
 
@@ -317,6 +332,8 @@ impl NexDeskApp {
             color_depth: ed.color_depth,
             max_fps: ed.max_fps,
             ssh_tunnel: ed.ssh.read(cx).value().trim().to_string(),
+            vpn: ed.vpn.clone(),
+            vpn_down_after: ed.vpn_down_after && !ed.vpn.is_empty(),
             // Not edited in the dialog: keep the star of the connection being edited.
             favorite: ed.original.as_ref().is_some_and(|n| {
                 self.state

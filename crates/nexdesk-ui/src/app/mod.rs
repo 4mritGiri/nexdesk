@@ -263,6 +263,11 @@ pub struct Editor {
     max_fps: u8,
     /// SSH jump host `[user@]host[:port]`.
     ssh: Entity<TextInput>,
+    /// NetworkManager VPN (UUID) brought up first; empty = none.
+    vpn: String,
+    vpn_down_after: bool,
+    /// VPNs known to NetworkManager when the dialog opened.
+    vpns: Vec<nexdesk_core::vpn::Vpn>,
     open_dropdown: Option<&'static str>,
     advanced: bool,
     /// Address book the connection is filed under (`None` = no group).

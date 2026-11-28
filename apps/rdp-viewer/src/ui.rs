@@ -499,6 +499,10 @@ pub enum BarHit {
     Security,
     /// Inside the open menu, but not on a clickable row.
     MenuBody,
+    /// Menu: put clipboard-history entry `i` on the remote clipboard.
+    History(usize),
+    /// Menu: forget the clipboard history.
+    ClearHistory,
     /// Quick-connect list ("+"): saved connection `i`.
     Host(usize),
     /// Quick-connect list: "All connections…" (opens the manager).
@@ -590,6 +594,8 @@ pub struct Toolbar {
     pub files_open: bool,
     /// Clipboard forwarding is on (shown in the menu).
     pub clip_on: bool,
+    /// Clipboard history for the menu: (one-line preview, copied on the remote).
+    pub history: Vec<(String, bool)>,
     /// Speed preset of the visible session, e.g. "Balanced".
     pub quality: String,
     /// Short security summary of the visible session, e.g. "TLS · NLA".
@@ -629,6 +635,7 @@ impl Toolbar {
             menu_open: false,
             files_open: false,
             clip_on: true,
+            history: Vec::new(),
             quality: String::new(),
             security: String::new(),
             stats: None,
@@ -983,6 +990,34 @@ impl Toolbar {
                 } else {
                     "Pin toolbar".into()
                 },
+                right: String::new(),
+            });
+        }
+        if !self.history.is_empty() {
+            v.push(MenuRow::Divider);
+            v.push(MenuRow::Section("CLIPBOARD HISTORY"));
+            for (i, (preview, from_remote)) in self.history.iter().enumerate() {
+                v.push(MenuRow::Item {
+                    hit: BarHit::History(i),
+                    icon: if *from_remote {
+                        Icon::ArrowDown
+                    } else {
+                        Icon::ArrowUp
+                    },
+                    tint: if *from_remote { OK } else { ACCENT_HI },
+                    label: preview.clone(),
+                    right: if *from_remote {
+                        "remote".into()
+                    } else {
+                        "local".into()
+                    },
+                });
+            }
+            v.push(MenuRow::Item {
+                hit: BarHit::ClearHistory,
+                icon: Icon::Close,
+                tint: DIM,
+                label: "Clear clipboard history".into(),
                 right: String::new(),
             });
         }
@@ -1922,6 +1957,10 @@ mod tests {
         };
         let mut t = sample_bar(true);
         t.menu_open = true;
+        t.history = vec![
+            ("Get-Service -Name W3SV…".into(), false),
+            ("10.20.4.17".into(), true),
+        ];
         t.files_open = true;
         let transfers = nexdesk_clipboard::Transfers::default();
         let a = transfers.start("db_audit_nov2026.csv", false, 44_879_052);

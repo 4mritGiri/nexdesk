@@ -183,19 +183,20 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
     );
     // SSH jump host: the TCP connection goes to the tunnel's local end; the certificate name and
     // pinning above still use the real server.
-    let mut tunnel = if spec.ssh_tunnel.trim().is_empty() {
+    let (dest_name, dest_port) = (
+        config.destination().name().to_string(),
+        config.destination().port(),
+    );
+    let tunnel_at = if spec.ssh_tunnel.trim().is_empty() {
         None
     } else {
-        let t = crate::tunnel::Tunnel::start(
-            &spec.ssh_tunnel,
-            config.destination().name(),
-            config.destination().port(),
-        )
-        .map_err(|e| anyhow::anyhow!(e))?;
-        config.set_connect_via(t.local);
+        let local = crate::tunnel::Tunnel::reserve_port().map_err(|e| anyhow::anyhow!(e))?;
+        config.set_connect_via(local);
         eprintln!("{}: through SSH jump host {}", spec.host, spec.ssh_tunnel);
-        Some(t)
+        Some(local)
     };
+    let (vpn, vpn_down) = (spec.vpn.clone(), spec.vpn_down_after);
+    let jump = spec.ssh_tunnel.clone();
     let mut client = RdpClient::new(config, out_tx);
     let input_tx = client.input_sender();
     let traffic = client.traffic();
@@ -226,16 +227,47 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
-            if let Some(t) = tunnel.as_mut() {
-                let _ = proxy.send_event(UserEvent::Rdp(
-                    id,
-                    RdpOutputEvent::Stage("Opening the SSH tunnel"),
-                ));
-                if let Err(e) = t.wait_ready() {
-                    let _ = proxy.send_event(UserEvent::SessionError(id, e));
-                    return; // the tunnel is dropped (ssh stopped) here
+            let stage = |s: &'static str| {
+                let _ = proxy.send_event(UserEvent::Rdp(id, RdpOutputEvent::Stage(s)));
+            };
+            let fail = |e: String| {
+                let _ = proxy.send_event(UserEvent::SessionError(id, e));
+            };
+            // VPN first: never connect without it (no silent fallback to a direct connection).
+            let _vpn = if vpn.is_empty() {
+                None
+            } else {
+                stage("Connecting the VPN");
+                match crate::vpnuse::acquire(&vpn, vpn_down) {
+                    Ok(g) => Some(g),
+                    Err(e) => return fail(e),
+                }
+            };
+            if _vpn.is_some() && tunnel_at.is_none() {
+                stage("Waiting for the computer through the VPN");
+                if let Err(e) = nexdesk_core::vpn::wait_reachable(
+                    &dest_name,
+                    dest_port,
+                    std::time::Duration::from_secs(30),
+                ) {
+                    return fail(e);
                 }
             }
+            let tunnel = match tunnel_at {
+                None => None,
+                Some(local) => {
+                    stage("Opening the SSH tunnel");
+                    let mut t =
+                        match crate::tunnel::Tunnel::start(&jump, &dest_name, dest_port, local) {
+                            Ok(t) => t,
+                            Err(e) => return fail(e),
+                        };
+                    if let Err(e) = t.wait_ready() {
+                        return fail(e); // the tunnel is dropped (ssh stopped) here
+                    }
+                    Some(t)
+                }
+            };
             rt.block_on(async move {
                 let forward = async {
                     while let Some(ev) = out_rx.recv().await {
@@ -246,7 +278,7 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
                 };
                 tokio::join!(client.run(), forward);
             });
-            drop(tunnel); // stop ssh with the session
+            drop(tunnel); // stop ssh with the session; the VPN guard goes last
         })?;
 
     Ok(Started {

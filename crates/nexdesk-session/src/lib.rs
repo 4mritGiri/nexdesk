@@ -345,6 +345,12 @@ impl SessionManager {
         if !profile.ssh_tunnel.trim().is_empty() {
             cmd.arg("--ssh-tunnel").arg(profile.ssh_tunnel.trim());
         }
+        if nexdesk_core::vpn::valid_uuid(&profile.vpn) {
+            cmd.arg("--vpn").arg(&profile.vpn);
+            if profile.vpn_down_after {
+                cmd.arg("--vpn-down-after");
+            }
+        }
         let prefs = nexdesk_core::settings::Settings::load();
         if profile.fullscreen || prefs.start_fullscreen {
             cmd.arg("--fullscreen");

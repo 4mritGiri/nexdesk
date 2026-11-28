@@ -1,8 +1,8 @@
 //! SSH jump host: `ssh -L 127.0.0.1:<free port>:<server>:<port>` for one session.
 //!
-//! `ssh` is started from the main thread (so it gets SIGTERM if this process dies, via
-//! PR_SET_PDEATHSIG) and handed to the engine thread, which waits until the forward is up,
-//! runs the session through it and stops `ssh` when the session ends.
+//! `ssh` is started on the session's engine thread (after the VPN, if any, is up) with
+//! PR_SET_PDEATHSIG, so it is stopped if that thread or the whole process ends; the engine
+//! thread also stops it explicitly when the session ends.
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -18,13 +18,20 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
-    /// Start `ssh` forwarding a free local port to `target:port` through `jump`.
-    pub fn start(jump: &str, target: &str, port: u16) -> Result<Self, String> {
-        let j = nexdesk_core::sshtunnel::parse(jump)?;
-        let local_port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+    /// A free local port for the tunnel's end (chosen before the RDP client is built).
+    pub fn reserve_port() -> Result<SocketAddr, String> {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .and_then(|l| l.local_addr())
             .map_err(|e| format!("no free local port for the SSH tunnel: {e}"))?
             .port();
+        Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+    }
+
+    /// Start `ssh` forwarding `local` to `target:port` through `jump`. Called on the session's
+    /// engine thread: ssh gets SIGTERM when that thread (the session) or this process ends.
+    pub fn start(jump: &str, target: &str, port: u16, local: SocketAddr) -> Result<Self, String> {
+        let j = nexdesk_core::sshtunnel::parse(jump)?;
+        let local_port = local.port();
         let mut cmd = Command::new("ssh");
         cmd.args(nexdesk_core::sshtunnel::ssh_args(
             &j, local_port, target, port,
@@ -122,7 +129,8 @@ mod tests {
         if Command::new("ssh").arg("-V").output().is_err() {
             return; // no ssh client on this machine
         }
-        let mut t = Tunnel::start("nobody@127.0.0.1:1", "10.0.0.5", 3389).unwrap();
+        let local = Tunnel::reserve_port().unwrap();
+        let mut t = Tunnel::start("nobody@127.0.0.1:1", "10.0.0.5", 3389, local).unwrap();
         let t0 = Instant::now();
         let err = t.wait_ready().unwrap_err();
         assert!(t0.elapsed() < Duration::from_secs(10), "{err}");

@@ -1413,6 +1413,21 @@ impl App {
                 return;
             }
             BarHit::Send => self.pick_files(),
+            BarHit::History(i) => {
+                let item = self.clipboard.as_ref().and_then(|c| c.history().get(i));
+                match (item, self.clipboard.as_ref()) {
+                    (Some(it), Some(c)) if c.offer_text(it.text.clone()) => {
+                        self.show_toast("Ready on the remote clipboard: press Ctrl+V there")
+                    }
+                    _ => self.show_toast("Clipboard is not available in this session"),
+                }
+            }
+            BarHit::ClearHistory => {
+                if let Some(c) = &self.clipboard {
+                    c.history().clear();
+                }
+                self.show_toast("Clipboard history cleared");
+            }
             BarHit::Pull => self.pull_files(),
             BarHit::Clipboard => {
                 self.clip_sync = !self.clip_sync;
@@ -1496,6 +1511,17 @@ impl App {
         self.toolbar.quality = self.live.quality.clone();
         self.toolbar.security = self.live.security_short.clone();
         self.toolbar.clip_on = self.clip_sync && self.clipboard.is_some();
+        self.toolbar.history = self
+            .clipboard
+            .as_ref()
+            .map(|c| {
+                c.history()
+                    .items()
+                    .iter()
+                    .map(|it| (history_preview(&it.text), it.from_remote))
+                    .collect()
+            })
+            .unwrap_or_default();
         self.toolbar.files_open = self.files_open;
         let transfers = if self.files_open {
             self.transfers()
@@ -2619,4 +2645,14 @@ fn reconnectable(msg: &str) -> bool {
     ]
     .iter()
     .any(|k| m.contains(k))
+}
+
+/// One line of a clipboard-history entry for the menu.
+fn history_preview(text: &str) -> String {
+    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = line.chars().take(22).collect();
+    if line.chars().count() > 22 {
+        out.push('…');
+    }
+    out
 }

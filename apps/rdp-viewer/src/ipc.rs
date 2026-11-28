@@ -39,6 +39,10 @@ pub struct Spec {
     pub max_fps: u8,
     /// SSH jump host `[user@]host[:port]` (empty = direct).
     pub ssh_tunnel: String,
+    /// NetworkManager VPN (UUID) to bring up first (empty = none).
+    pub vpn: String,
+    /// Take the VPN down after the session if this window brought it up.
+    pub vpn_down_after: bool,
 }
 
 fn esc(s: &str) -> String {
@@ -92,6 +96,8 @@ impl Spec {
         put("color_depth", &self.color_depth.to_string());
         put("max_fps", &self.max_fps.to_string());
         put("ssh_tunnel", &self.ssh_tunnel);
+        put("vpn", &self.vpn);
+        put("vpn_down_after", b(self.vpn_down_after));
         s.push_str(".\n");
         s
     }
@@ -146,6 +152,10 @@ impl Spec {
                     ssh_tunnel: Some(get("ssh_tunnel"))
                         .filter(|t| nexdesk_core::sshtunnel::parse(t).is_ok())
                         .unwrap_or_default(),
+                    vpn: Some(get("vpn"))
+                        .filter(|u| nexdesk_core::vpn::valid_uuid(u))
+                        .unwrap_or_default(),
+                    vpn_down_after: flag("vpn_down_after"),
                 });
             }
             if let Some((k, v)) = line.split_once('=') {
@@ -409,6 +419,8 @@ mod tests {
             color_depth: 16,
             max_fps: 30,
             ssh_tunnel: "gw".into(),
+            vpn: String::new(),
+            vpn_down_after: false,
             profile: "My PC".into(),
         };
         let text = s.encode();

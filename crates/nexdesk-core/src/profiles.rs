@@ -108,6 +108,10 @@ pub struct Profile {
     pub max_fps: u8,
     /// SSH jump host `[user@]host[:port]`; empty = connect directly.
     pub ssh_tunnel: String,
+    /// NetworkManager VPN (UUID) brought up before connecting; empty = none.
+    pub vpn: String,
+    /// Take that VPN down again after the session (only if NexDesk brought it up).
+    pub vpn_down_after: bool,
 }
 
 impl Profile {
@@ -140,6 +144,8 @@ impl Default for Profile {
             color_depth: 0,
             max_fps: 0,
             ssh_tunnel: String::new(),
+            vpn: String::new(),
+            vpn_down_after: false,
         }
     }
 }
@@ -184,6 +190,8 @@ impl Profile {
                 .unwrap_or(0),
             // Never taken from a file that may come from somebody else; see `from_rdp_trusted`.
             ssh_tunnel: String::new(),
+            vpn: String::new(),
+            vpn_down_after: false,
         }
     }
 
@@ -197,6 +205,12 @@ impl Profile {
             .filter(|t| crate::sshtunnel::parse(t).is_ok())
             .unwrap_or("")
             .to_string();
+        p.vpn = f
+            .get_str("nexdesk vpn")
+            .filter(|u| crate::vpn::valid_uuid(u))
+            .unwrap_or("")
+            .to_string();
+        p.vpn_down_after = !p.vpn.is_empty() && f.get_int("nexdesk vpn down") == Some(1);
         p
     }
 
@@ -239,6 +253,12 @@ impl Profile {
         }
         if self.max_fps != 0 {
             s.push_str(&format!("nexdesk max fps:i:{}\r\n", self.max_fps));
+        }
+        if crate::vpn::valid_uuid(&self.vpn) {
+            s.push_str(&format!("nexdesk vpn:s:{}\r\n", self.vpn));
+            if self.vpn_down_after {
+                s.push_str("nexdesk vpn down:i:1\r\n");
+            }
         }
         if !self.ssh_tunnel.trim().is_empty() {
             s.push_str(&format!(
@@ -394,6 +414,8 @@ mod tests {
             color_depth: 24,
             max_fps: 30,
             ssh_tunnel: "ops@bastion.corp:2222".into(),
+            vpn: "cdadd5f1-9bc1-3762-98d0-691916c55880".into(),
+            vpn_down_after: true,
         }
     }
 
@@ -405,10 +427,12 @@ mod tests {
         let imported = Profile::from_rdp("x", &RdpFile::parse(&text));
         assert!(imported.pre_command.is_empty() && imported.post_command.is_empty());
         // a jump host is only read from NexDesk's own store; display settings always are
-        assert!(imported.ssh_tunnel.is_empty());
+        assert!(imported.ssh_tunnel.is_empty() && imported.vpn.is_empty());
         assert_eq!((imported.color_depth, imported.max_fps), (24, 30));
         let own = Profile::from_rdp_trusted("x", &RdpFile::parse(&text));
         assert_eq!(own.ssh_tunnel, "ops@bastion.corp:2222");
+        assert_eq!(own.vpn, "cdadd5f1-9bc1-3762-98d0-691916c55880");
+        assert!(own.vpn_down_after);
         let evil = Profile {
             ssh_tunnel: "-oProxyCommand=sh".into(),
             ..sample()

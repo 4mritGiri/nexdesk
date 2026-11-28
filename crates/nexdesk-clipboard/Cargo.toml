@@ -10,6 +10,7 @@ nexdesk-core = { path = "../nexdesk-core" }
 ironrdp-cliprdr = "0.7"
 ironrdp-core = "0.2"
 tracing = "0.1"
+zeroize = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(unix)'.dependencies]

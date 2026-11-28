@@ -11,6 +11,7 @@ mod shot;
 mod tls;
 mod tunnel;
 mod ui;
+mod vpnuse;
 
 use std::path::PathBuf;
 
@@ -43,6 +44,8 @@ OPTIONS:
   --color-depth BITS     16, 24 or 32 (default: from --perf)
   --max-fps N            draw at most N frames a second (default: no limit)
   --ssh-tunnel JUMP      reach the server through SSH: [user@]host[:port] (keys/agent only)
+  --vpn UUID             bring this NetworkManager VPN up first (never connects without it)
+  --vpn-down-after       take that VPN down after the session if NexDesk brought it up
   --no-drop-paste        after dropping files on the window, do not press Ctrl+V on the remote
   --tls <MODE>           server certificate checking: ask (default) | accept-new | strict | insecure
   --forget-host          delete the pinned certificate for this host, then continue
@@ -84,6 +87,8 @@ struct Args {
     color_depth: Option<u8>,
     max_fps: u8,
     ssh_tunnel: Option<String>,
+    vpn: Option<String>,
+    vpn_down_after: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -119,6 +124,8 @@ fn parse_args() -> Result<Option<Args>> {
         color_depth: None,
         max_fps: 0,
         ssh_tunnel: None,
+        vpn: None,
+        vpn_down_after: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -150,6 +157,14 @@ fn parse_args() -> Result<Option<Args>> {
                 a.color_depth = Some(v);
             }
             "--max-fps" => a.max_fps = val("--max-fps")?.parse().context("--max-fps")?,
+            "--vpn" => {
+                let v = val("--vpn")?;
+                if !nexdesk_core::vpn::valid_uuid(&v) {
+                    bail!("--vpn: give the VPN's UUID (nmcli connection show)");
+                }
+                a.vpn = Some(v);
+            }
+            "--vpn-down-after" => a.vpn_down_after = true,
             "--ssh-tunnel" => {
                 let v = val("--ssh-tunnel")?;
                 nexdesk_core::sshtunnel::parse(&v)
@@ -265,6 +280,8 @@ fn main() -> Result<()> {
         max_fps: args.max_fps,
         // only from the command line (the manager), never from an .rdp file
         ssh_tunnel: args.ssh_tunnel.clone().unwrap_or_default(),
+        vpn: args.vpn.clone().unwrap_or_default(),
+        vpn_down_after: args.vpn_down_after,
         profile: std::env::var("NEXDESK_PROFILE")
             .ok()
             .filter(|p| !p.trim().is_empty())
