@@ -15,11 +15,9 @@ impl NexDeskApp {
         match self.state.sessions.start(profile, password.clone()) {
             Ok((id, _)) => {
                 if save {
-                    if let Some(v) = self.vault.as_mut() {
-                        if let Err(e) = v.set(&name, password) {
-                            self.state.status =
-                                format!("Connected, but the password could not be saved: {e}");
-                        }
+                    if let Err(e) = self.pw_set(&name, password) {
+                        self.state.status =
+                            format!("Connected, but the password could not be saved: {e}");
                     }
                 }
                 self.nav.screen = Screen::Sessions;
@@ -45,12 +43,8 @@ impl NexDeskApp {
             return;
         }
 
-        // A saved password in the unlocked vault skips the prompt.
-        if let Some(saved) = self
-            .vault
-            .as_ref()
-            .and_then(|v| v.get(&self.state.profiles[index].name))
-        {
+        // A saved password (unlocked vault or keyring) skips the prompt.
+        if let Some(saved) = self.pw_get(&self.state.profiles[index].name) {
             let profile = self.state.profiles[index].clone();
             match self.launch(profile, saved, false, cx) {
                 Ok(id) => {
@@ -66,7 +60,7 @@ impl NexDeskApp {
             input.reset(cx);
         });
 
-        self.save_pw = self.vault.is_some();
+        self.save_pw = self.pw_ready();
         self.password_error = None;
         self.password_dialog = true;
 
@@ -146,7 +140,7 @@ impl NexDeskApp {
             return;
         }
 
-        let save = self.save_pw && self.vault.is_some();
+        let save = self.save_pw && self.pw_ready();
         match self.launch(profile, Secret::new(password.to_string()), save, cx) {
             Ok(id) => {
                 self.password_input.update(cx, |input, cx| {

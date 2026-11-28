@@ -59,11 +59,10 @@ impl NexDeskApp {
                 .find(|b| b.members.iter().any(|m| m == n))
                 .map(|b| b.name.clone())
         });
-        let vault_unlocked = self.vault.is_some();
-        let save_password = match (&original, self.vault.as_ref()) {
-            (Some(n), Some(v)) => v.has(n),
-            (None, Some(_)) => true,
-            _ => false,
+        let vault_unlocked = self.pw_ready();
+        let save_password = match &original {
+            Some(n) => self.pw_has(n),
+            None => vault_unlocked,
         };
         let first = name.read(cx).focus_handle.clone();
         for input in [
@@ -100,6 +99,7 @@ impl NexDeskApp {
             group,
             save_password,
             vault_unlocked,
+            store_hint: self.pw_editor_hint(),
             error: None,
         });
         window.focus(&first, cx);
@@ -113,6 +113,8 @@ impl NexDeskApp {
             self.confirm_dialog = None;
         } else if self.book_picker {
             self.book_picker = false;
+        } else if self.store_wizard && self.vault_dialog.is_none() {
+            self.store_wizard = false; // decide later: asked again next start
         } else if self.files_request.is_some() {
             self.answer_files(false);
         } else if self.agent_request.is_some() {
@@ -341,9 +343,7 @@ impl NexDeskApp {
                 if let Some(old) = self.editor.as_ref().and_then(|e| e.original.clone()) {
                     if old != profile.name {
                         self.books.rename_connection(&old, Some(&profile.name));
-                        if let Some(v) = self.vault.as_mut() {
-                            let _ = v.rename(&old, &profile.name);
-                        }
+                        self.pw_rename(&old, &profile.name);
                     }
                 }
                 if let Some(ed) = self.editor.as_ref() {
@@ -356,11 +356,7 @@ impl NexDeskApp {
                         }
                     }
                     if ed.vault_unlocked && !ed.save_password {
-                        if let Some(v) = self.vault.as_mut() {
-                            if v.has(&profile.name) {
-                                let _ = v.remove(&profile.name);
-                            }
-                        }
+                        let _ = self.pw_remove(&profile.name);
                     }
                 }
                 self.selected_profile = list.iter().position(|p| p.name == profile.name);
@@ -407,7 +403,7 @@ impl NexDeskApp {
     /// Bulk delete from the Connections table: removes every named connection, its
     /// address-book membership and its saved password. The caller handles confirmation.
     pub fn delete_profiles(&mut self, names: &[String], cx: &mut Context<Self>) {
-        let Some(store) = self.state.store.as_ref() else {
+        let Some(store) = self.state.store.take() else {
             self.state.status = "Delete failed: No config directory available".into();
             cx.notify();
             return;
@@ -419,14 +415,13 @@ impl NexDeskApp {
                 Ok(_) => {
                     deleted += 1;
                     self.books.rename_connection(name, None);
-                    if let Some(v) = self.vault.as_mut() {
-                        let _ = v.remove(name);
-                    }
+                    let _ = self.pw_remove(name);
                 }
                 Err(e) => failed = Some(format!("\"{name}\": {e}")),
             }
         }
         self.state.profiles = store.list();
+        self.state.store = Some(store);
         self.selected_profile = None;
         self.state.selected = None;
         self.state.status = match failed {

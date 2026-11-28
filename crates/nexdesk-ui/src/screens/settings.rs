@@ -127,6 +127,7 @@ pub fn settings_view(
                 pref_row("Use the system title bar", "Turn on if the custom header bar misbehaves with your window manager.", switch("pref-frame", p.native_frame, cx, |s, v| s.native_frame = v)).into_any_element(),
             ],
         ))
+        .child(pref_group("SAVED PASSWORDS", store_rows(vs, cx)))
         .child(pref_group("PASSWORD VAULT", vault_rows(vs, cx)))
         .child(pref_group(
             "SECURITY",
@@ -136,6 +137,57 @@ pub fn settings_view(
             ],
         ))
         .child(div().text_xs().text_color(muted()).child("Preferences are saved in ~/.config/nexdesk/settings and apply to the next session you start."))
+}
+
+/// Where connection passwords are saved: NexDesk's vault, the desktop keyring, or nowhere.
+pub fn store_rows(vs: VaultStatus, cx: &mut Context<NexDeskApp>) -> Vec<gpui::AnyElement> {
+    use nexdesk_core::settings::PasswordStore as S;
+    const STORES: [(S, &str); 3] = [
+        (S::Vault, "NexDesk vault"),
+        (S::Keyring, "Desktop keyring"),
+        (S::Off, "Don't save"),
+    ];
+    let active = STORES.iter().position(|(s, _)| *s == vs.store).unwrap_or(0);
+    let entity = cx.entity();
+    let mut rows = vec![pref_row(
+        "Save connection passwords in",
+        "Saved passwords connect without asking. Passwords already saved move with you when \
+         you switch (the vault must be unlocked for that).",
+        crate::components::segmented(
+            "pw-store",
+            &STORES.map(|(_, l)| l),
+            active,
+            move |i, w, cx| {
+                let to = STORES[i].0;
+                entity.update(cx, |this, cx| this.set_password_store(to, w, cx));
+            },
+        ),
+    )
+    .into_any_element()];
+    if vs.store == S::Keyring {
+        let (title, detail) = match vs.keyring {
+            Some((_, _, true)) => (
+                "Keyring not available",
+                "NexDesk could not reach the desktop keyring (GNOME Keyring, KWallet). Check that \
+                 it is running and unlocked, or use the NexDesk vault."
+                    .to_string(),
+            ),
+            Some((false, _, _)) | None => (
+                "Opening the keyring…",
+                "Your desktop may ask you to unlock it.".to_string(),
+            ),
+            Some((true, n, false)) => (
+                "Keyring in use",
+                format!(
+                    "{n} connection password{} saved. Note: any program running in your desktop \
+                     session can read an unlocked keyring; the NexDesk vault cannot be read that way.",
+                    if n == 1 { "" } else { "s" }
+                ),
+            ),
+        };
+        rows.push(pref_row(title, detail, div()).into_any_element());
+    }
+    rows
 }
 
 pub fn vault_rows(vs: VaultStatus, cx: &mut Context<NexDeskApp>) -> Vec<gpui::AnyElement> {

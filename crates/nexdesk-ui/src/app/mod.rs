@@ -6,6 +6,7 @@ mod confirm;
 mod connect;
 mod dialogs;
 mod editor;
+mod passwords;
 mod probe;
 mod remote;
 mod render;
@@ -163,6 +164,10 @@ pub struct NexDeskApp {
 
     // password vault
     vault: Option<Vault>,
+    /// Desktop keyring, when connection passwords are saved there (Settings).
+    pub(crate) keyring: Option<crate::keyring::Keyring>,
+    /// First start: ask where connection passwords should be saved.
+    pub(crate) store_wizard: bool,
     vault_dialog: Option<VaultDlg>,
     vault_pw1: Entity<TextInput>,
     vault_pw2: Entity<TextInput>,
@@ -222,6 +227,10 @@ pub struct VaultStatus {
     pub autolock_min: u32,
     /// Lock when the desktop's screen locks.
     pub lock_on_screen_lock: bool,
+    /// Where connection passwords are saved.
+    pub store: nexdesk_core::settings::PasswordStore,
+    /// Keyring in use: (loaded, passwords in it, last access failed).
+    pub keyring: Option<(bool, usize, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -258,6 +267,8 @@ pub struct Editor {
     save_password: bool,
     /// The vault was unlocked when the dialog opened; without it nothing can be stored.
     vault_unlocked: bool,
+    /// Explains the "save password" switch for the current password store.
+    store_hint: &'static str,
     error: Option<String>,
 }
 
@@ -322,6 +333,10 @@ impl NexDeskApp {
                 .unwrap_or_else(AddressBooks::in_memory),
             book_sel: None,
             book_picker: false,
+            keyring: (prefs.password_store == nexdesk_core::settings::PasswordStore::Keyring)
+                .then(crate::keyring::Keyring::open),
+            store_wizard: prefs.password_store == nexdesk_core::settings::PasswordStore::Ask
+                && !Self::vault_exists(),
             book_input,
             clients: nexdesk_core::clients::default_path()
                 .map(|p| Clients::load(&p))

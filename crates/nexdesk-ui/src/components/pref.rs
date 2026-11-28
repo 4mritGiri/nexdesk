@@ -7,9 +7,10 @@ use crate::theme::*;
 /// Preference row: title, description, and a control element.
 pub fn pref_row(
     title: &'static str,
-    desc: &'static str,
+    desc: impl Into<gpui::SharedString>,
     control: impl IntoElement,
 ) -> impl IntoElement {
+    let desc: gpui::SharedString = desc.into();
     div()
         .w_full()
         .min_h(px(60.))

@@ -10,6 +10,7 @@ pub mod assets;
 pub mod components;
 #[cfg(unix)]
 pub mod instance;
+pub mod keyring;
 pub mod navigation;
 pub mod screens;
 pub mod shell;

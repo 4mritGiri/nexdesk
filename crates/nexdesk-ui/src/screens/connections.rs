@@ -27,6 +27,8 @@ pub struct ConnExtras<'a> {
     /// Names of connections that have a password in the unlocked vault.
     pub saved: &'a HashSet<String>,
     pub vault_unlocked: bool,
+    /// Passwords are saved in the desktop keyring instead of the vault.
+    pub pw_keyring: bool,
     pub probes: &'a HostProbes,
     pub log: &'a [logs::Entry],
     pub tables: &'a Tables,
@@ -1119,10 +1121,11 @@ pub fn connection_view(
                     10.,
                     if x.vault_unlocked { ok() } else { muted() },
                 ))
-                .child(if x.vault_unlocked {
-                    "Keychain Vault Active"
-                } else {
-                    "Keychain Vault Locked"
+                .child(match (x.pw_keyring, x.vault_unlocked) {
+                    (true, true) => "Desktop Keyring Active",
+                    (true, false) => "Desktop Keyring Unavailable",
+                    (false, true) => "Keychain Vault Active",
+                    (false, false) => "Keychain Vault Locked",
                 }),
         );
 

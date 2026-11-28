@@ -84,6 +84,7 @@ impl NexDeskApp {
                 match Vault::create(&path, &pw1, KdfParams::DEFAULT) {
                     Ok((v, key)) => {
                         self.vault = Some(v);
+                        self.finish_keyring_move();
                         self.vault_new_key = Some(key);
                         logs::alarm(LogLevel::Info, "Password vault created", "", "");
                         self.open_vault_dialog(VaultDlg::ShowRecoveryKey, window, cx);
@@ -95,6 +96,7 @@ impl NexDeskApp {
                 Ok(v) => {
                     self.state.status = format!("Vault unlocked ({} saved password(s)).", v.len());
                     self.vault = Some(v);
+                    self.finish_keyring_move();
                     self.close_vault_dialog(cx);
                 }
                 Err(e) => {
@@ -113,6 +115,7 @@ impl NexDeskApp {
                         "choose a new master password",
                     );
                     self.vault = Some(v);
+                    self.finish_keyring_move();
                     self.open_vault_dialog(VaultDlg::ChangeMaster, window, cx);
                 }
                 Err(e) => self.vault_err(e, cx),
@@ -157,8 +160,8 @@ impl NexDeskApp {
     }
 
     pub fn forget_saved_password(&mut self, cx: &mut Context<Self>) {
-        if let (Some(p), Some(v)) = (self.selected_profile_cloned(), self.vault.as_mut()) {
-            let _ = v.remove(&p.name);
+        if let Some(p) = self.selected_profile_cloned() {
+            let _ = self.pw_remove(&p.name);
             self.state.status = format!("Saved password for \"{}\" removed.", p.name);
         }
         cx.notify();
@@ -166,11 +169,9 @@ impl NexDeskApp {
 
     /// Remove the saved password of one connection (Vault screen).
     pub fn forget_password_of(&mut self, name: &str, cx: &mut Context<Self>) {
-        if let Some(v) = self.vault.as_mut() {
-            match v.remove(name) {
-                Ok(()) => self.state.status = format!("Saved password for \"{name}\" removed."),
-                Err(e) => self.state.status = format!("Could not remove password: {e}"),
-            }
+        match self.pw_remove(name) {
+            Ok(()) => self.state.status = format!("Saved password for \"{name}\" removed."),
+            Err(e) => self.state.status = format!("Could not remove password: {e}"),
         }
         cx.notify();
     }
@@ -182,6 +183,11 @@ impl NexDeskApp {
             count: self.vault.as_ref().map(|v| v.len()).unwrap_or(0),
             autolock_min: self.prefs.vault_autolock_min,
             lock_on_screen_lock: self.prefs.vault_lock_on_screen_lock,
+            store: self.pw_store(),
+            keyring: self
+                .keyring
+                .as_ref()
+                .map(|k| (k.is_loaded(), k.len(), k.error().is_some())),
         }
     }
 }

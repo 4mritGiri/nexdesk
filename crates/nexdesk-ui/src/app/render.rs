@@ -3,6 +3,7 @@
 use super::{
     dialogs::{
         client_dialog, confirm_dialog, editor_dialog, info_dialog, item_dialog, password_dialog,
+        store_wizard_dialog,
     },
     *,
 };
@@ -19,14 +20,10 @@ impl Render for NexDeskApp {
         let status: SharedString = self.state.status.clone().into();
 
         let filter = self.search_input.read(cx).value().trim().to_lowercase();
-        let has_saved_pw = match (
-            &self.vault,
-            self.selected_profile
-                .and_then(|i| self.state.profiles.get(i)),
-        ) {
-            (Some(v), Some(p)) => v.has(&p.name),
-            _ => false,
-        };
+        let has_saved_pw = self
+            .selected_profile
+            .and_then(|i| self.state.profiles.get(i))
+            .is_some_and(|p| self.pw_has(&p.name));
         if self.poll_remote(cx) {
             window.request_animation_frame(); // keep polling the helper processes
         }
@@ -40,21 +37,17 @@ impl Render for NexDeskApp {
             .probes
             .online_among(self.state.profiles.iter().map(|p| p.host.as_str()));
         let saved_pw: std::collections::HashSet<String> = self
-            .vault
-            .as_ref()
-            .map(|v| {
-                self.state
-                    .profiles
-                    .iter()
-                    .filter(|p| v.has(&p.name))
-                    .map(|p| p.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+            .state
+            .profiles
+            .iter()
+            .filter(|p| self.pw_has(&p.name))
+            .map(|p| p.name.clone())
+            .collect();
         let conn_extras = crate::screens::connections::ConnExtras {
             books: &self.books,
             saved: &saved_pw,
-            vault_unlocked: self.vault.is_some(),
+            vault_unlocked: self.pw_ready(),
+            pw_keyring: self.pw_store() == nexdesk_core::settings::PasswordStore::Keyring,
             probes: &self.probes,
             log: &self.conn_log,
             tables: &self.tables,
@@ -261,12 +254,12 @@ impl Render for NexDeskApp {
                     .unwrap_or_else(|| "Connection".into()),
                 self.password_input.clone(),
                 self.password_error.clone(),
-                if self.vault.is_some() {
+                if self.pw_ready() {
                     Some(self.save_pw)
                 } else {
                     None
                 },
-                Self::vault_exists(),
+                self.pw_dialog_texts(),
                 cx,
             ));
         }
@@ -369,6 +362,9 @@ impl Render for NexDeskApp {
                     cx.notify();
                 }),
             ));
+        }
+        if self.store_wizard && self.vault_dialog.is_none() {
+            main = main.child(store_wizard_dialog(cx));
         }
         if let Some(k) = self.vault_dialog {
             main = main.child(vault_dialog_view(

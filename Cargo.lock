@@ -4952,6 +4952,7 @@ dependencies = [
 name = "nexdesk-ui"
 version = "0.2.0"
 dependencies = [
+ "async-io",
  "gpui",
  "gpui_platform",
  "image",
@@ -4959,6 +4960,7 @@ dependencies = [
  "nexdesk-network",
  "nexdesk-peer",
  "nexdesk-session",
+ "oo7",
  "smallvec",
 ]
 

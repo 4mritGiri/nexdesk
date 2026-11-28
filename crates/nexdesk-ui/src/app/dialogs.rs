@@ -168,7 +168,7 @@ pub(super) fn password_dialog(
     password_input: Entity<TextInput>,
     error: Option<String>,
     save_choice: Option<bool>,
-    vault_exists: bool,
+    (save_label, none_hint): (&'static str, &'static str),
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let password_empty = password_input.read(cx).value().is_empty();
@@ -229,20 +229,12 @@ pub(super) fn password_dialog(
                                 div().into_any_element()
                             }),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .child("Save this password in the vault (encrypted)"),
-                    )
+                    .child(div().text_sm().child(save_label))
                     .into_any_element(),
                 None => div()
                     .text_xs()
                     .text_color(muted())
-                    .child(if vault_exists {
-                        "The password vault is locked. Unlock it in Preferences to save passwords."
-                    } else {
-                        "Tip: set up the password vault in Preferences to save passwords securely."
-                    })
+                    .child(none_hint)
                     .into_any_element(),
             })
             .child(
@@ -357,12 +349,7 @@ pub(super) fn editor_dialog(
     }
     let group_label = ed.group.clone().unwrap_or_else(|| "No group".to_string());
 
-    let keychain_hint = if ed.vault_unlocked {
-        "Offer to keep this connection's password in the encrypted vault, so you are not asked \
-         for it every time. Turn off to remove a password already saved for this connection."
-    } else {
-        "The vault is locked. Unlock it from the Vault page to store passwords for connections."
-    };
+    let keychain_hint = ed.store_hint;
 
     let body = div()
         .flex()
@@ -1074,6 +1061,148 @@ pub(super) fn confirm_dialog(d: &ConfirmDialog, cx: &mut Context<NexDeskApp>) ->
                             .gap_2()
                             .child(cancel)
                             .child(accept),
+                    ),
+            ),
+    )
+}
+
+/// First start: where should connection passwords be saved?
+pub(super) fn store_wizard_dialog(cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+    use nexdesk_core::settings::PasswordStore as S;
+    let width = 560.;
+    let option = |id: &'static str,
+                  icon: &'static str,
+                  tint: gpui::Rgba,
+                  title: &'static str,
+                  badge: Option<&'static str>,
+                  desc: &'static str,
+                  to: S,
+                  cx: &mut Context<NexDeskApp>| {
+        div()
+            .id(id)
+            .w_full()
+            .p_4()
+            .flex()
+            .items_start()
+            .gap_3()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(border())
+            .bg(panel_2())
+            .cursor_pointer()
+            .hover(|s| s.border_color(accent()).bg(row_hover()))
+            .on_click(cx.listener(move |this, _e, w, cx| this.set_password_store(to, w, cx)))
+            .child(
+                div()
+                    .size(px(36.))
+                    .flex_none()
+                    .rounded(px(10.))
+                    .bg(input_bg())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ico(icon, 18., tint)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .when_some(badge, |d, b| {
+                                d.child(
+                                    div()
+                                        .px_2()
+                                        .rounded_full()
+                                        .bg(ok_soft())
+                                        .text_xs()
+                                        .text_color(ok())
+                                        .child(b),
+                                )
+                            }),
+                    )
+                    .child(div().text_xs().text_color(muted()).child(desc)),
+            )
+    };
+    modal_overlay(
+        modal_card(width, popover(), 14.0)
+            .child(popup_header(
+                width,
+                popup_close("pc-store", cx, |this, _w, cx| {
+                    this.store_wizard = false;
+                    cx.notify();
+                }),
+                Some("key"),
+                "Welcome to NexDesk",
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted())
+                    .child("Where should NexDesk keep the passwords of your connections?"),
+            )
+            .child(option(
+                "store-vault",
+                "shield",
+                ok(),
+                "NexDesk vault",
+                Some("Recommended"),
+                "Encrypted with a master password you choose (Argon2id + XChaCha20-Poly1305). \
+                 Only NexDesk can open it, and it locks itself when idle or when the screen locks.",
+                S::Vault,
+                cx,
+            ))
+            .child(option(
+                "store-keyring",
+                "key",
+                accent(),
+                "Desktop keyring",
+                None,
+                "GNOME Keyring or KWallet, unlocked with your login. No extra password, but any \
+                 program running in your session can read an unlocked keyring.",
+                S::Keyring,
+                cx,
+            ))
+            .child(option(
+                "store-off",
+                "lock",
+                muted(),
+                "Don't save passwords",
+                None,
+                "NexDesk asks for the password every time you connect.",
+                S::Off,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted())
+                            .child("You can change this any time in Settings → Saved passwords."),
+                    )
+                    .child(
+                        Button::new("store-later", "Decide later")
+                            .height(32.)
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.store_wizard = false;
+                                cx.notify();
+                            })),
                     ),
             ),
     )

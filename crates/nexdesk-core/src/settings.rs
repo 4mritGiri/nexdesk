@@ -99,6 +99,42 @@ pub struct Settings {
     pub vault_autolock_min: u32,
     /// Lock the vault as soon as the desktop's screen locks.
     pub vault_lock_on_screen_lock: bool,
+    /// Where connection passwords are saved (chosen on first start).
+    pub password_store: PasswordStore,
+}
+
+/// Where connection passwords are saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PasswordStore {
+    /// Not chosen yet: the first-start setup asks (an existing vault counts as `Vault`).
+    #[default]
+    Ask,
+    /// NexDesk's own encrypted vault (master password).
+    Vault,
+    /// The desktop keyring (GNOME Keyring, KWallet) via the Secret Service.
+    Keyring,
+    /// Never save; always ask.
+    Off,
+}
+
+impl PasswordStore {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Vault => "vault",
+            Self::Keyring => "keyring",
+            Self::Off => "off",
+        }
+    }
+    pub fn parse(v: &str) -> Option<Self> {
+        Some(match v {
+            "ask" => Self::Ask,
+            "vault" => Self::Vault,
+            "keyring" => Self::Keyring,
+            "off" => Self::Off,
+            _ => return None,
+        })
+    }
 }
 
 impl Default for Settings {
@@ -119,6 +155,7 @@ impl Default for Settings {
             window_maximized: false,
             vault_autolock_min: 15,
             vault_lock_on_screen_lock: true,
+            password_store: PasswordStore::Ask,
         }
     }
 }
@@ -161,6 +198,9 @@ impl Settings {
                 "vault_autolock_min" => {
                     s.vault_autolock_min = v.parse().unwrap_or(s.vault_autolock_min)
                 }
+                "password_store" => {
+                    s.password_store = PasswordStore::parse(v).unwrap_or(s.password_store)
+                }
                 "vault_lock_on_screen_lock" => {
                     s.vault_lock_on_screen_lock = b(v, s.vault_lock_on_screen_lock)
                 }
@@ -172,7 +212,7 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nvault_autolock_min={}\nvault_lock_on_screen_lock={}\n",
+            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nvault_autolock_min={}\nvault_lock_on_screen_lock={}\npassword_store={}\n",
             self.theme.key(),
             self.grid_view,
             self.sidebar_collapsed,
@@ -187,7 +227,8 @@ impl Settings {
             self.window_height,
             self.window_maximized,
             self.vault_autolock_min,
-            self.vault_lock_on_screen_lock
+            self.vault_lock_on_screen_lock,
+            self.password_store.key()
         )
     }
 
@@ -229,6 +270,7 @@ mod tests {
             window_maximized: true,
             vault_autolock_min: 5,
             vault_lock_on_screen_lock: false,
+            password_store: PasswordStore::Keyring,
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
