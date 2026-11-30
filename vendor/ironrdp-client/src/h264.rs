@@ -22,8 +22,13 @@ const NAMES: [&str; 5] = [
 /// Where to look, in order: `$NEXDESK_OPENH264` (a file), NexDesk's data folder, then the
 /// system library folders.
 pub(crate) fn candidates() -> Vec<PathBuf> {
+    candidates_with(std::env::var_os("NEXDESK_OPENH264"))
+}
+
+/// [`candidates`] with the override given instead of read from the environment.
+fn candidates_with(override_path: Option<std::ffi::OsString>) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if let Some(p) = std::env::var_os("NEXDESK_OPENH264").filter(|p| !p.is_empty()) {
+    if let Some(p) = override_path.filter(|p| !p.is_empty()) {
         v.push(PathBuf::from(p));
     }
     let data = std::env::var_os("XDG_DATA_HOME")
@@ -70,10 +75,8 @@ mod tests {
 
     #[test]
     fn the_env_override_comes_first_and_system_folders_are_searched() {
-        // SAFETY: test-only, single-threaded use of this variable.
-        unsafe { std::env::set_var("NEXDESK_OPENH264", "/opt/x/libopenh264.so") };
-        let c = candidates();
-        unsafe { std::env::remove_var("NEXDESK_OPENH264") };
+        // not through the environment: tests run in parallel and another one reads it
+        let c = candidates_with(Some("/opt/x/libopenh264.so".into()));
         assert_eq!(c[0], PathBuf::from("/opt/x/libopenh264.so"));
         assert!(c.iter().any(|p| p == &PathBuf::from("/usr/lib/x86_64-linux-gnu/libopenh264.so.8")));
     }
