@@ -2060,7 +2060,7 @@ mod tests {
             &crate::chrome::SecurityCard {
                 title: "SBL Desktop",
                 host: "172.31.203.37",
-                line: "Encrypted · TLS · NLA required",
+                line: "Encrypted · TLS · NLA",
                 secure: true,
             },
             w as i32,
@@ -2115,7 +2115,7 @@ mod tests {
             &crate::chrome::SecurityCard {
                 title: "SBL Desktop",
                 host: "172.31.203.37",
-                line: "Encrypted · TLS · NLA required",
+                line: "Encrypted · TLS · NLA",
                 secure: true,
             },
             w as i32,

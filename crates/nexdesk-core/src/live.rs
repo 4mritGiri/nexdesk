@@ -23,7 +23,7 @@ pub struct LiveStats {
     pub down_bps: f64,
     pub up_bps: f64,
     pub secure: bool,
-    /// e.g. "Encrypted · TLS · NLA required".
+    /// e.g. "Encrypted · TLS · NLA".
     pub security: String,
     /// Changes whenever a new preview is written.
     pub seq: u64,

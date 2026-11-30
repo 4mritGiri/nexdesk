@@ -58,6 +58,8 @@ pub(crate) enum EngineMsg {
     OfferText(String),
     /// Save the remote clipboard's files into this local directory.
     SaveTo(PathBuf),
+    /// Re-read the local clipboard and announce it (sharing was switched back on).
+    Resync,
     DownloadDone {
         gen: u64,
         result: Result<Vec<PathBuf>, String>,
@@ -360,6 +362,11 @@ impl Engine {
             EngineMsg::RequestFormatList => {
                 self.send(ClipboardMessage::SendInitiateCopy(Vec::new()))
             }
+            EngineMsg::Resync => {
+                if self.ready {
+                    self.transport.query();
+                }
+            }
             EngineMsg::Ready => {
                 self.ready = true;
                 // Pick up whatever is already on the local clipboard.
@@ -453,8 +460,14 @@ impl Engine {
     fn on_transport(&mut self, ev: TransportEvent) {
         match ev {
             TransportEvent::OwnerChanged(targets) => {
-                self.local_targets = targets.clone();
                 self.offered_text = None;
+                if !self.cfg.share_local.load(Ordering::Relaxed) {
+                    // Sync is off: forget the local formats so that a paste on the remote of
+                    // something offered earlier cannot read what was copied since.
+                    self.local_targets.clear();
+                    return;
+                }
+                self.local_targets = targets.clone();
                 if targets.is_empty() {
                     return;
                 }

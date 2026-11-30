@@ -1,12 +1,22 @@
-//! Bottom status bar: relay status left, TLS/NLA/version right.
+//! Bottom status bar: status text left; the security of the open sessions and the version right.
 
 use gpui::{div, px, IntoElement, SharedString};
 
 use crate::{components::ico, theme::*};
 use gpui::prelude::*;
 
-/// Render the bottom status bar matching the reference design.
-pub fn status_bar(status: impl Into<SharedString>) -> impl IntoElement {
+/// What the open sessions really negotiated (from their live stats).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkSecurity {
+    /// Every session verified the computer's certificate.
+    pub secure: bool,
+    /// Every session signed in with Network Level Authentication.
+    pub nla: bool,
+}
+
+/// Render the bottom status bar. The security badge shows only while sessions are open, and
+/// says what they actually use.
+pub fn status_bar(status: impl Into<SharedString>, link: Option<LinkSecurity>) -> impl IntoElement {
     let status = status.into();
     div()
         .h(px(28.))
@@ -29,23 +39,33 @@ pub fn status_bar(status: impl Into<SharedString>) -> impl IntoElement {
                 .child(div().flex_none().size(px(7.)).rounded_full().bg(accent()))
                 .child(div().text_color(text()).truncate().child(status.clone())),
         )
-        // Right: TLS badge + NLA + version
+        // Right: security of the open sessions + version
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_3()
                 .flex_none()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(ico("lock", 11., ok()))
-                        .child(div().text_color(ok()).child("TLS 1.3"))
-                        .child(div().text_color(dim()).child("/"))
-                        .child(div().child("NLA")),
-                )
+                .when_some(link, |d, l| {
+                    let col = if l.secure { ok() } else { warn() };
+                    d.child(
+                        div()
+                            .id("status-security")
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(ico("lock", 11., col))
+                            .child(div().text_color(col).child(if l.secure {
+                                "TLS"
+                            } else {
+                                "TLS unverified"
+                            }))
+                            .when(l.nla, |d| {
+                                d.child(div().text_color(dim()).child("/"))
+                                    .child(div().child("NLA"))
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .flex()

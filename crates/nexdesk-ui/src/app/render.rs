@@ -260,7 +260,7 @@ impl Render for NexDeskApp {
                             .overflow_y_scroll()
                             .child(div().w_full().child(content)),
                     )
-                    .child(status_bar(status)),
+                    .child(status_bar(status, self.link_security)),
             );
 
         let mut main = div()

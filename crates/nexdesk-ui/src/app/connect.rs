@@ -48,7 +48,8 @@ impl NexDeskApp {
             let profile = self.state.profiles[index].clone();
             match self.launch(profile, saved, false, cx) {
                 Ok(id) => {
-                    self.state.status = format!("Session #{id} is connecting (saved password)...")
+                    self.state.status = format!("Session #{id} is connecting (saved password)...");
+                    self.connecting_status = Some(id);
                 }
                 Err(e) => self.state.status = format!("Unable to start the RDP session: {e}"),
             }
@@ -129,6 +130,7 @@ impl NexDeskApp {
                     self.password_dialog = false;
                     self.quick_profile = None;
                     self.state.status = format!("Quick connect: session #{id} is connecting...");
+                    self.connecting_status = Some(id);
                 }
                 Err(e) => self.password_error = Some(e),
             }
@@ -170,6 +172,7 @@ impl NexDeskApp {
                 self.password_error = None;
                 self.password_dialog = false;
                 self.state.status = format!("Session #{id} is connecting...");
+                self.connecting_status = Some(id);
                 cx.notify();
             }
             Err(error) => {

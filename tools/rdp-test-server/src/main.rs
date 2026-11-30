@@ -1,7 +1,8 @@
 //! `nexdesk-test-rdp --port N --cert C.pem --key K.pem [--user U --password P] [--nla]
-//!  [--files DIR] [--slow-ms N]`
+//!  [--files DIR] [--slow-ms N] [--uploads DIR]`
 //!
-//! Keys pressed in the client control it: **F9** puts the files of DIR on the remote clipboard
+//! Keys pressed in the client control it: **F8** copies a text on the "remote computer",
+//! **F9** puts the files of DIR on the remote clipboard
 //! (as if copied in Explorer), **F12** drops the connection without a goodbye (a network
 //! failure, for the reconnect test). `--slow-ms` delays every file chunk.
 //!
@@ -24,6 +25,7 @@ use tokio::sync::mpsc;
 
 mod clip;
 
+const F8: u8 = 0x42;
 const F9: u8 = 0x43;
 const F12: u8 = 0x58;
 
@@ -38,6 +40,7 @@ impl RdpServerInputHandler for Input {
             KeyboardEvent::Pressed { code, extended } => {
                 println!("key {code:#04x}{} down", if extended { " ext" } else { "" });
                 match code {
+                    F8 => clip::offer_text(&self.events),
                     F9 => clip::offer(&self.events, &self.files),
                     F12 => {
                         println!("dropping the connection");
@@ -178,6 +181,7 @@ struct Args {
     nla: bool,
     files: Option<PathBuf>,
     slow_ms: u64,
+    uploads: Option<PathBuf>,
 }
 
 fn args() -> Result<Args> {
@@ -190,6 +194,7 @@ fn args() -> Result<Args> {
         nla: false,
         files: None,
         slow_ms: 0,
+        uploads: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -203,13 +208,14 @@ fn args() -> Result<Args> {
             "--nla" => a.nla = true,
             "--files" => a.files = Some(v()?.into()),
             "--slow-ms" => a.slow_ms = v()?.parse().context("--slow-ms")?,
+            "--uploads" => a.uploads = Some(v()?.into()),
             other => bail!("unknown option {other}"),
         }
     }
     if a.port == 0 || a.cert.as_os_str().is_empty() || a.key.as_os_str().is_empty() {
         bail!(
             "usage: nexdesk-test-rdp --port N --cert C.pem --key K.pem [--user U --password P] \
-             [--nla] [--files DIR] [--slow-ms N]"
+             [--nla] [--files DIR] [--slow-ms N] [--uploads DIR]"
         );
     }
     Ok(a)
@@ -246,6 +252,7 @@ async fn main() -> Result<()> {
             events: events.clone(),
             files,
             slow: Duration::from_millis(a.slow_ms),
+            uploads: a.uploads,
         })))
         .build();
     *events.lock().unwrap_or_else(|p| p.into_inner()) = Some(server.event_sender().clone());

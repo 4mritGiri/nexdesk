@@ -52,6 +52,7 @@ struct Rig {
     msgs: Arc<Mutex<Vec<ClipboardMessage>>>,
     events: EventSink,
     root: std::path::PathBuf,
+    share: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn tmp(tag: &str) -> std::path::PathBuf {
@@ -73,9 +74,9 @@ fn rig(tag: &str) -> Rig {
     let cfg = Config {
         staging_root: root.join("stage"),
         prefetch_limit: 1024 * 1024,
-        transfers: Default::default(),
-        history: Default::default(),
+        ..Config::default()
     };
+    let share = cfg.share_local.clone();
     let backend = build_backend(cfg, sink, move |events| {
         *slot.lock().unwrap() = Some(events);
         Some(Box::new(Mock(c2)))
@@ -87,6 +88,7 @@ fn rig(tag: &str) -> Rig {
         msgs,
         events,
         root,
+        share,
     }
 }
 
@@ -240,6 +242,45 @@ fn local_text_is_advertised_and_served() {
     });
     assert_eq!(convert::text_from_rdp(&data), "line1\nline2");
     assert_eq!(&data[data.len() - 2..], &[0, 0]);
+}
+
+#[test]
+fn local_copies_stay_local_while_sync_is_off() {
+    use std::sync::atomic::Ordering;
+    let mut r = rig("nosync");
+    r.share.store(false, Ordering::Relaxed);
+    (r.events)(TransportEvent::OwnerChanged(vec!["UTF8_STRING".into()]));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !r.msgs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, ClipboardMessage::SendInitiateCopy(f) if !f.is_empty())),
+        "nothing is announced"
+    );
+    // a paste on the remote cannot read the local clipboard either
+    r.backend.on_format_data_request(FormatDataRequest {
+        format: ClipboardFormatId::CF_UNICODETEXT,
+    });
+    r.take_msg("error response", |m| {
+        matches!(m, ClipboardMessage::SendFormatData(d) if d.is_error()).then_some(())
+    });
+    // switched back on: the local clipboard is read again and announced
+    r.share.store(true, Ordering::Relaxed);
+    r.backend.on_ready();
+    std::thread::sleep(Duration::from_millis(100));
+    r.calls.0.lock().unwrap().clear();
+    r.backend.handle.tx.send(crate::engine::EngineMsg::Resync).unwrap();
+    wait("query", || {
+        r.calls
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, Call::Query))
+            .then_some(())
+    });
 }
 
 #[test]
@@ -546,8 +587,7 @@ fn initial_empty_format_list_encodes_with_the_real_cliprdr_channel() {
         Config {
             staging_root: tmp("init").join("s"),
             prefetch_limit: 0,
-            transfers: Default::default(),
-            history: Default::default(),
+            ..Config::default()
         },
         sink,
         |_| Some(Box::new(Mock(Calls::default()))),

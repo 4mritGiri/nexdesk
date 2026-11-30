@@ -1,0 +1,47 @@
+# Network Level Authentication: the computer checks the password before the session starts.
+# A wrong password is refused with a plain explanation (and no retry loop); the right one
+# connects.
+server-log ${E2E_NLA_LOG}
+wait-window
+key ctrl+l
+expect-change 1500
+type test@127.0.0.1:${E2E_NLA_PORT}
+key Return
+expect-change 3000
+settle
+type wrong-password
+key Return
+# the session window fits on the screen even though the default desktop is 1920x1080
+wait-new-window 30
+settle
+shot 01-trust-certificate
+click 673 537
+expect-file ${E2E_HOME}/.local/share/nexdesk/logs/connection.log "rejected the sign-in" 20000
+settle
+shot 02-wrong-password
+expect-no-log connected 3000
+# Close (Enter), then try again with the right password
+key Return
+wait 1500
+main-window
+# (no window manager on the test display: a click gives the manager the keyboard back)
+click 680 500
+wait 300
+key ctrl+l
+expect-change 1500
+type test@127.0.0.1:${E2E_NLA_PORT}
+key Return
+expect-change 3000
+settle
+type test
+key Return
+# the certificate was trusted on the first try: no question this time
+wait-new-window 30
+expect-log connected 30000
+expect-log clipboard ready 10000
+wait 1500
+shot 03-signed-in
+# the manager's card and status bar say what was negotiated: TLS + NLA
+main-window
+wait 4000
+shot 04-manager

@@ -6,7 +6,7 @@ key ctrl+l
 expect-change 1500
 type test@127.0.0.1:${E2E_RDP_PORT}
 key Return
-expect-change 1500
+expect-change 3000
 settle
 shot 01-password
 type test

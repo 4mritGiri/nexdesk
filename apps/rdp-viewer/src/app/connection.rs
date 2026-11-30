@@ -44,6 +44,10 @@ impl App {
                 height,
             } => self.on_image(buffer, width, height),
             RdpOutputEvent::Stage(name) => self.on_stage(name),
+            RdpOutputEvent::Security { nla } => {
+                self.session.live.set_nla(nla);
+                self.redraw();
+            }
             RdpOutputEvent::PointerHidden => {
                 self.session.server_cursor_hidden = true;
                 self.apply_server_cursor();
@@ -67,9 +71,9 @@ impl App {
                 self.close_current(el, back);
             }
             RdpOutputEvent::Terminated(Err(e)) => {
-                let cause = format!("{e:#}");
+                let cause = crate::diag::strip_locations(&format!("{e:#}"));
                 let msg = match crate::diag::hint(&cause) {
-                    Some(hint) => format!("session error: {cause}\n\n{hint}"),
+                    Some(hint) => format!("{hint}\n\nDetails: {cause}"),
                     None => format!("session error: {cause}"),
                 };
                 self.fail_session(el, "Session ended", &msg);

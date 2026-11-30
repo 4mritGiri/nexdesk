@@ -221,14 +221,16 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
     // Zero trust: the clipboard backend (text, images and file transfer) is never built.
     if spec.clipboard && !spec.zero_trust {
         let sink_tx = input_tx.clone();
-        let gate = clip_active.clone();
+        // `clip_active` only stops *new local copies* from being offered (sync off, or a tab
+        // in the background); transfers under way and pastes the remote asked for go on.
         let clip = nexdesk_clipboard::LinuxClipboard::new(
             Arc::new(move |m| {
-                if gate.load(Ordering::Relaxed) {
-                    let _ = sink_tx.send(RdpInputEvent::Clipboard(m));
-                }
+                let _ = sink_tx.send(RdpInputEvent::Clipboard(m));
             }),
-            nexdesk_clipboard::Config::default(),
+            nexdesk_clipboard::Config {
+                share_local: clip_active.clone(),
+                ..Default::default()
+            },
         );
         client.set_clipboard_factory(clip.backend_factory());
         clip_handle = Some(clip.handle());

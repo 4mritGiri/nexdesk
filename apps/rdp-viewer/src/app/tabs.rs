@@ -31,6 +31,10 @@ impl App {
         if let Some(active) = &self.session.clip_active {
             active.store(self.clip_sync, Ordering::Relaxed);
         }
+        // offer what was copied while this tab was in the background
+        if let (true, Some(c)) = (self.clip_sync, &self.session.clipboard) {
+            c.resync();
+        }
     }
 
     pub(super) fn has_session(&self, id: u64) -> bool {

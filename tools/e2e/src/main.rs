@@ -15,15 +15,24 @@
 //! shot NAME                save OUT_DIR/NAME.png (the window only)
 //! wait-new-window [S]      wait (default 30 s) for another top-level window (e.g. the
 //!                          session window the manager starts) and drive that one from now on
+//! main-window              drive the first window (the manager) again, e.g. after the
+//!                          session window closed
 //! expect-log TEXT [MS]     $E2E_SERVER_LOG (the test RDP server's output) must get a line
 //!                          containing TEXT after the last input, within MS (default 5000)
 //! expect-no-log TEXT MS     ... must NOT get such a line within MS
+//! server-log PATH          watch this server log instead of $E2E_SERVER_LOG from here on
 //! mark                     count server log lines (and repaints) from here, without input
 //! expect-file PATH [TEXT] [MS]
 //!                          wait (default 20 s) until PATH exists (and contains TEXT)
 //! expect-color X Y RRGGBB [MS]
 //!                          wait (default 10 s) until the pixel at X Y has this colour (each
 //!                          channel within 12), e.g. until the remote picture has arrived
+//! copy TEXT                put TEXT on the local clipboard (as another application would)
+//! copy-files PATH...       copy files, as a file manager would (absolute paths; a path
+//!                          with spaces goes in "quotes")
+//! expect-clipboard TEXT [MS]
+//!                          wait (default 10 s) until the local clipboard's text contains TEXT
+//! expect-same-file A B     the two files have the same bytes (paths with spaces in "quotes")
 //! # comment
 //! ```
 //!
@@ -42,6 +51,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, Window};
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
+
+mod clip;
 
 const KEY_PRESS: u8 = 2;
 const KEY_RELEASE: u8 = 3;
@@ -65,6 +76,35 @@ struct Driver {
     /// Length of the server log at the last input.
     log_mark: u64,
     out: PathBuf,
+    /// Opened on the first clipboard command; kept so that what was copied stays available.
+    clip: Option<clip::Clip>,
+}
+
+impl Driver {
+    fn clip(&mut self) -> Result<&mut clip::Clip> {
+        if self.clip.is_none() {
+            self.clip = Some(clip::Clip::new()?);
+        }
+        Ok(self.clip.as_mut().expect("just set"))
+    }
+}
+
+/// Split `a "b c" d` into `a`, `b c`, `d`.
+fn words(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = s.trim();
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix('"') {
+            let (w, after) = r.split_once('"').unwrap_or((r, ""));
+            out.push(w.to_string());
+            rest = after.trim_start();
+        } else {
+            let (w, after) = rest.split_once(' ').unwrap_or((rest, ""));
+            out.push(w.to_string());
+            rest = after.trim_start();
+        }
+    }
+    out
 }
 
 fn named_keysym(name: &str) -> Option<u32> {
@@ -120,6 +160,7 @@ impl Driver {
             known: Vec::new(),
             log_mark: 0,
             out,
+            clip: None,
         })
     }
 
@@ -297,6 +338,13 @@ fn server_log() -> Option<PathBuf> {
     std::env::var_os("E2E_SERVER_LOG").map(PathBuf::from)
 }
 
+/// Point `server_log` at another file (the driver is single-threaded; set before any reader).
+fn set_server_log(path: &str) {
+    // SAFETY: the driver has no other threads reading the environment at this point except
+    // the clipboard thread, which never reads it.
+    unsafe { std::env::set_var("E2E_SERVER_LOG", path) }
+}
+
 /// Replace `${NAME}` with the environment variable NAME.
 fn expand(line: &str) -> Result<String> {
     let mut out = String::new();
@@ -375,6 +423,18 @@ fn run(script: &Path, out: PathBuf) -> Result<()> {
                         );
                     }
                     "mark" => d.mark()?,
+                    "main-window" => {
+                        let w = *d.known.first().context("no earlier window")?;
+                        let g = d.conn.get_geometry(w)?.reply()?;
+                        d.known.clear();
+                        d.win = Some((w, g.x, g.y, g.width, g.height));
+                        d.focus()?;
+                        d.mark()?;
+                    }
+                    "server-log" => {
+                        set_server_log(rest.trim());
+                        d.log_mark = std::fs::metadata(rest.trim()).map_or(0, |m| m.len());
+                    }
                     "expect-no-log" => {
                         let path = server_log().context("E2E_SERVER_LOG is not set")?;
                         let (text, ms) = rest
@@ -533,6 +593,34 @@ fn run(script: &Path, out: PathBuf) -> Result<()> {
                         }
                     }
                     "shot" => d.shot(rest.trim())?,
+                    "copy" => {
+                        d.mark()?;
+                        d.clip()?.copy_text(rest);
+                    }
+                    "copy-files" => {
+                        let paths = words(rest);
+                        let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+                        d.mark()?;
+                        d.clip()?.copy_files(&paths)?;
+                    }
+                    "expect-same-file" => {
+                        let w = words(rest);
+                        let [a, b] = w.as_slice() else {
+                            bail!("expect-same-file A B");
+                        };
+                        let (x, y) = (std::fs::read(a)?, std::fs::read(b)?);
+                        if x != y {
+                            bail!("{a} ({} bytes) and {b} ({} bytes) differ", x.len(), y.len());
+                        }
+                        println!("  {b} matches ({} bytes)", x.len());
+                    }
+                    "expect-clipboard" => {
+                        let (text, ms) = match rest.rsplit_once(' ') {
+                            Some((t, m)) if m.parse::<u64>().is_ok() => (t.trim(), m.parse()?),
+                            _ => (rest.trim(), 10_000),
+                        };
+                        d.clip()?.expect_text(text, ms)?;
+                    }
                     other => bail!("unknown command {other:?}"),
                 }
                 Ok(())

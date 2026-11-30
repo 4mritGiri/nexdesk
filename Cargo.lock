@@ -4947,6 +4947,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "image",
+ "nexdesk-clipboard",
  "x11rb",
 ]
 

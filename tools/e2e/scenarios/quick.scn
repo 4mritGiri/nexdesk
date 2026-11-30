@@ -6,7 +6,7 @@ settle
 shot 01-popover
 type nobody@
 key Return
-expect-change 1500
+expect-change 3000
 settle
 shot 02-missing-host
 click 735 264

@@ -166,6 +166,8 @@ impl NexDeskApp {
         if self.nav.screen == Screen::Sessions {
             self.refresh_session_live(cx);
         }
+        self.refresh_link_security(cx);
+        self.settle_connecting_status(cx);
         self.autolock_vault_if_idle(cx);
         self.lock_vault_with_screen(cx);
     }
@@ -221,6 +223,47 @@ impl NexDeskApp {
     }
 
     /// Read the live stats and previews the session window publishes (Sessions screen).
+    /// Replace "Session #N is connecting..." once that session shows a picture or has ended.
+    fn settle_connecting_status(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.connecting_status else {
+            return;
+        };
+        if !self.state.status.contains(&format!("#{id} is connecting")) {
+            self.connecting_status = None; // something else is shown by now
+            return;
+        }
+        let session = self.state.sessions.list().into_iter().find(|(i, ..)| *i == id);
+        let status = match session {
+            None => format!("Session #{id} ended."),
+            Some((_, p, _)) => match nexdesk_core::live::read(&p.name) {
+                Some(s) if s.seq > 0 || s.fps > 0 => format!("Connected to {}.", p.name),
+                _ => return,
+            },
+        };
+        self.state.status = status;
+        self.connecting_status = None;
+        cx.notify();
+    }
+
+    /// What the open sessions negotiated (their live stats say it), for the status bar.
+    fn refresh_link_security(&mut self, cx: &mut Context<Self>) {
+        let stats: Vec<_> = self
+            .state
+            .sessions
+            .list()
+            .into_iter()
+            .filter_map(|(_, p, _)| nexdesk_core::live::read(&p.name))
+            .collect();
+        let link = (!stats.is_empty()).then(|| crate::shell::statusbar::LinkSecurity {
+            secure: stats.iter().all(|s| s.secure),
+            nla: stats.iter().all(|s| s.security.contains("NLA")),
+        });
+        if link != self.link_security {
+            self.link_security = link;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn refresh_session_live(&mut self, cx: &mut Context<Self>) {
         let names: Vec<String> = self
             .state

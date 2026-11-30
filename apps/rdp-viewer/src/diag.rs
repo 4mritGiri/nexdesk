@@ -49,11 +49,37 @@ pub fn hint(msg: &str) -> Option<&'static str> {
     }
 }
 
-/// Message shown to the user: cause chain plus hint.
+/// Drop the source locations IronRDP puts in its messages (`[CredSSP @ /home/me/.cargo/...
+/// /connector.rs:107]` becomes `[CredSSP]`): noise for the reader, and they show local paths.
+pub fn strip_locations(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('[') {
+        let Some(end) = rest[i..].find(']').map(|e| e + i) else {
+            break;
+        };
+        out.push_str(&rest[..i]);
+        let inner = &rest[i + 1..end];
+        match inner.split_once(" @ ") {
+            Some((tag, _)) => {
+                out.push('[');
+                out.push_str(tag.trim());
+                out.push(']');
+            }
+            None => out.push_str(&rest[i..=end]),
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Message shown to the user: the plain-language hint first when the failure is a known one,
+/// then the technical cause (for a support request).
 pub fn explain(prefix: &str, e: &dyn Error) -> String {
-    let c = chain(e);
+    let c = strip_locations(&chain(e));
     match hint(&c) {
-        Some(h) => format!("{prefix}: {c}\n\n{h}"),
+        Some(h) => format!("{h}\n\nDetails: {c}"),
         None => format!("{prefix}: {c}"),
     }
 }
@@ -84,7 +110,19 @@ mod tests {
         ));
         let s = explain("connection failed", &e);
         assert!(s.contains("custom error: Connection refused"), "{s}");
-        assert!(s.contains("Remote Desktop"), "{s}");
+        assert!(s.starts_with("The computer answered"), "hint first: {s}");
+    }
+
+    #[test]
+    fn source_locations_are_removed() {
+        assert_eq!(
+            strip_locations(
+                "[CredSSP @ /home/me/.cargo/registry/src/x/connector.rs:107] CredSSP: InvalidToken"
+            ),
+            "[CredSSP] CredSSP: InvalidToken"
+        );
+        assert_eq!(strip_locations("[TCP connect] refused"), "[TCP connect] refused");
+        assert_eq!(strip_locations("a [b @ c"), "a [b @ c");
     }
 
     #[test]

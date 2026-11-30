@@ -8,5 +8,6 @@ description = "Drives the NexDesk window on an X server (Xvfb) from a scenario f
 
 [dependencies]
 anyhow = "1"
+nexdesk-clipboard = { path = "../../crates/nexdesk-clipboard" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 x11rb = { version = "0.13", features = ["xtest"] }

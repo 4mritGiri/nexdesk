@@ -176,7 +176,7 @@ impl ApplicationHandler<UserEvent> for App {
 impl App {
     fn create_window(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
         let window = el
-            .create_window(self.window_attributes())
+            .create_window(self.window_attributes(el))
             .map(Arc::new)
             .map_err(|e| format!("cannot create window: {e}"))?;
         let maximized = self
@@ -197,11 +197,16 @@ impl App {
         Ok(())
     }
 
-    fn window_attributes(&self) -> WindowAttributes {
+    fn window_attributes(&self, el: &ActiveEventLoop) -> WindowAttributes {
+        let (w, h) = self.initial_size;
+        let (w, h) = match el.primary_monitor().or_else(|| el.available_monitors().next()) {
+            Some(m) => fit_on_screen((w, h), m.size().to_logical(m.scale_factor())),
+            None => (w, h),
+        };
         let attrs = Window::default_attributes()
             .with_title("nexdesk")
             .with_decorations(self.native_frame)
-            .with_inner_size(LogicalSize::new(self.initial_size.0, self.initial_size.1))
+            .with_inner_size(LogicalSize::new(w, h))
             .with_fullscreen(
                 self.start_fullscreen
                     .then_some(Fullscreen::Borderless(None)),
@@ -349,5 +354,34 @@ impl App {
             let s = &mut p.session;
             s.live.publish(&s.log_profile, s.frame.as_ref(), true, now);
         }
+    }
+}
+
+/// Shrink a window of `size` (keeping its shape) so it fits on a screen of `screen` with room
+/// for panels and the title bar: a 1920x1080 desktop must not open half off a laptop screen.
+pub(crate) fn fit_on_screen(size: (u32, u32), screen: LogicalSize<f64>) -> (u32, u32) {
+    let (w, h) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
+    let (max_w, max_h) = (screen.width * 0.92, screen.height * 0.88);
+    let k = (max_w / w).min(max_h / h);
+    if k >= 1.0 || max_w < 320.0 || max_h < 240.0 {
+        return size;
+    }
+    ((w * k).round() as u32, (h * k).round() as u32)
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    #[test]
+    fn fits_big_desktops_on_small_screens() {
+        // fits already: unchanged
+        assert_eq!(fit_on_screen((1280, 720), LogicalSize::new(1920.0, 1080.0)), (1280, 720));
+        // 1920x1080 on a 1600x1000 screen: same shape, inside the screen
+        let (w, h) = fit_on_screen((1920, 1080), LogicalSize::new(1600.0, 1000.0));
+        assert!(w <= 1472 && h <= 880, "{w}x{h}");
+        assert!((f64::from(w) / f64::from(h) - 16.0 / 9.0).abs() < 0.01, "{w}x{h}");
+        // a nonsense monitor size does not shrink the window to nothing
+        assert_eq!(fit_on_screen((1920, 1080), LogicalSize::new(0.0, 0.0)), (1920, 1080));
     }
 }

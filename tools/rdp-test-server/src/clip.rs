@@ -1,14 +1,18 @@
 //! Clipboard of the test server: offers the files of `--files DIR` as if they had been copied
 //! on the remote computer (when the client presses F9) and serves their contents, optionally
-//! slowly (`--slow-ms`) so that pausing a download can be tested.
+//! slowly (`--slow-ms`) so that pausing a download can be tested. F8 copies a text on the
+//! "remote computer". Whatever the client copies is pasted here at once: texts are printed
+//! (`client text "..."`), files are fetched into `--uploads DIR` (`uploaded NAME N bytes`).
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ironrdp_cliprdr::backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory};
 use ironrdp_cliprdr::pdu::{
-    ClipboardFormat, ClipboardGeneralCapabilityFlags, FileContentsFlags, FileContentsRequest,
-    FileContentsResponse, FileDescriptor, FormatDataRequest, FormatDataResponse, LockDataId,
+    ClipboardFileAttributes, ClipboardFormat, ClipboardFormatId, ClipboardFormatName,
+    ClipboardGeneralCapabilityFlags, FileContentsFlags, FileContentsRequest, FileContentsResponse,
+    FileDescriptor, FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse,
 };
 use ironrdp_core::impl_as_any;
 use ironrdp_server::{CliprdrServerFactory, ServerEvent, ServerEventSender};
@@ -54,10 +58,25 @@ pub fn offer(events: &Events, files: &Files) {
     );
 }
 
+/// Text the "remote computer" copies on F8.
+pub const REMOTE_TEXT: &str = "text from the test server \u{2713}";
+
+/// Copy [`REMOTE_TEXT`] on the "remote computer" (what Ctrl+C in Notepad does).
+pub fn offer_text(events: &Events) {
+    println!("offer text");
+    send(
+        events,
+        ServerEvent::Clipboard(ClipboardMessage::SendInitiateCopy(vec![ClipboardFormat::new(
+            ClipboardFormatId::CF_UNICODETEXT,
+        )])),
+    );
+}
+
 pub struct Factory {
     pub events: Events,
     pub files: Files,
     pub slow: Duration,
+    pub uploads: Option<PathBuf>,
 }
 
 impl CliprdrBackendFactory for Factory {
@@ -66,6 +85,11 @@ impl CliprdrBackendFactory for Factory {
             events: self.events.clone(),
             files: self.files.clone(),
             slow: self.slow,
+            uploads: self.uploads.clone(),
+            want_text: false,
+            incoming: Vec::new(),
+            fetch: None,
+            stream: 0,
         })
     }
 }
@@ -82,6 +106,59 @@ pub struct Backend {
     events: Events,
     files: Files,
     slow: Duration,
+    uploads: Option<PathBuf>,
+    /// A text paste is under way.
+    want_text: bool,
+    /// Files the client copied, fetched one after the other.
+    incoming: Vec<FileDescriptor>,
+    fetch: Option<Fetch>,
+    stream: u32,
+}
+
+/// The upload in progress: file `index` of `incoming`, `size` once known.
+struct Fetch {
+    index: usize,
+    size: Option<u64>,
+    data: Vec<u8>,
+}
+
+const CHUNK: u32 = 64 * 1024;
+
+impl Backend {
+    fn ask(&mut self, index: usize, flags: FileContentsFlags, position: u64, size: u32) {
+        self.stream += 1;
+        let req = FileContentsRequest {
+            stream_id: self.stream,
+            index: index as i32,
+            flags,
+            position,
+            requested_size: size,
+            data_id: None,
+        };
+        send(
+            &self.events,
+            ServerEvent::Clipboard(ClipboardMessage::SendFileContentsRequest(req)),
+        );
+    }
+
+    /// Start fetching the next regular file from `from` on.
+    fn fetch_from(&mut self, from: usize) {
+        let next = (from..self.incoming.len()).find(|&i| {
+            !self.incoming[i]
+                .attributes
+                .is_some_and(|a| a.contains(ClipboardFileAttributes::DIRECTORY))
+        });
+        self.fetch = next.map(|index| Fetch {
+            index,
+            size: None,
+            data: Vec::new(),
+        });
+        if let Some(i) = next {
+            self.ask(i, FileContentsFlags::SIZE, 0, 8);
+        } else if !self.incoming.is_empty() {
+            println!("upload done");
+        }
+    }
 }
 
 impl core::fmt::Debug for Backend {
@@ -117,11 +194,68 @@ impl CliprdrBackend for Backend {
 
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
         println!("client copied {} format(s)", formats.len());
+        // paste at once, like an application on the remote computer would
+        let files = formats
+            .iter()
+            .find(|f| f.name() == Some(&ClipboardFormatName::FILE_LIST));
+        if let Some(f) = files {
+            self.want_text = false;
+            send(
+                &self.events,
+                ServerEvent::Clipboard(ClipboardMessage::SendInitiatePaste(f.id())),
+            );
+        } else if formats
+            .iter()
+            .any(|f| f.id() == ClipboardFormatId::CF_UNICODETEXT)
+        {
+            self.want_text = true;
+            send(
+                &self.events,
+                ServerEvent::Clipboard(ClipboardMessage::SendInitiatePaste(
+                    ClipboardFormatId::CF_UNICODETEXT,
+                )),
+            );
+        }
     }
 
-    fn on_format_data_request(&mut self, _request: FormatDataRequest) {}
+    fn on_format_data_request(&mut self, request: FormatDataRequest) {
+        let resp = if request.format == ClipboardFormatId::CF_UNICODETEXT {
+            println!("client pasted the text");
+            OwnedFormatDataResponse::new_unicode_string(REMOTE_TEXT)
+        } else {
+            OwnedFormatDataResponse::new_error()
+        };
+        send(
+            &self.events,
+            ServerEvent::Clipboard(ClipboardMessage::SendFormatData(resp)),
+        );
+    }
 
-    fn on_format_data_response(&mut self, _response: FormatDataResponse<'_>) {}
+    fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        if !std::mem::take(&mut self.want_text) {
+            return;
+        }
+        if response.is_error() {
+            println!("client text failed");
+            return;
+        }
+        let units: Vec<u16> = response
+            .data()
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        println!("client text {:?}", String::from_utf16_lossy(&units));
+    }
+
+    fn on_remote_file_list(&mut self, files: &[FileDescriptor], _lock: Option<u32>) {
+        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        println!("client files {}", names.join(", "));
+        self.incoming = files.to_vec();
+        if self.uploads.is_some() {
+            self.fetch_from(0);
+        }
+    }
 
     fn on_file_contents_request(&mut self, req: FileContentsRequest) {
         let file = usize::try_from(req.index)
@@ -156,7 +290,50 @@ impl CliprdrBackend for Backend {
         }
     }
 
-    fn on_file_contents_response(&mut self, _response: FileContentsResponse<'_>) {}
+    fn on_file_contents_response(&mut self, response: FileContentsResponse<'_>) {
+        let (Some(dir), Some(f)) = (self.uploads.clone(), self.fetch.as_mut()) else {
+            return;
+        };
+        let name = self.incoming[f.index].name.clone();
+        if response.is_error() {
+            println!("upload {name} failed");
+            let next = f.index + 1;
+            self.fetch_from(next);
+            return;
+        }
+        let data = response.data();
+        let index = f.index;
+        let pos = match f.size {
+            None => {
+                let mut b = [0u8; 8];
+                let n = data.len().min(8);
+                b[..n].copy_from_slice(&data[..n]);
+                f.size = Some(u64::from_le_bytes(b));
+                0
+            }
+            Some(_) => {
+                f.data.extend_from_slice(data);
+                if data.is_empty() {
+                    // the client has nothing more: treat as the end
+                    f.size = Some(f.data.len() as u64);
+                }
+                f.data.len() as u64
+            }
+        };
+        let size = f.size.unwrap_or(0);
+        if pos < size {
+            let want = (size - pos).min(u64::from(CHUNK)) as u32;
+            self.ask(index, FileContentsFlags::RANGE, pos, want);
+            return;
+        }
+        let body = std::mem::take(&mut f.data);
+        let _ = std::fs::create_dir_all(&dir);
+        match std::fs::write(dir.join(&name), &body) {
+            Ok(()) => println!("uploaded {name} {} bytes", body.len()),
+            Err(e) => println!("upload {name} could not be written: {e}"),
+        }
+        self.fetch_from(index + 1);
+    }
 
     fn on_lock(&mut self, id: LockDataId) {
         println!("lock {}", id.0);

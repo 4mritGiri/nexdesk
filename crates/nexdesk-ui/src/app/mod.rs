@@ -135,6 +135,11 @@ pub struct NexDeskApp {
             Option<std::sync::Arc<gpui::RenderImage>>,
         ),
     >,
+    /// The status bar says this session "is connecting"; replaced once it shows a picture or
+    /// ends.
+    pub(crate) connecting_status: Option<u64>,
+    /// Security the open sessions negotiated, for the status bar (`None`: no session).
+    pub(crate) link_security: Option<crate::shell::statusbar::LinkSecurity>,
     /// Session card whose preview is under the pointer ("Resume Live Desktop").
     pub(crate) session_hover: Option<u64>,
     /// Last mouse or keyboard input in this window, for the vault idle auto-lock.
@@ -370,6 +375,8 @@ impl NexDeskApp {
             tables: Default::default(),
             window_resized_at: None,
             session_live: Default::default(),
+            link_security: None,
+            connecting_status: None,
             session_hover: None,
             last_activity: std::time::Instant::now(),
             log_entries: Vec::new(),

@@ -26,7 +26,8 @@ pub(super) struct Live {
     pub(super) stats: Option<Stats>,
     pub(super) host: String,
     pub(super) secure: bool,
-    /// Card text, e.g. "Encrypted · TLS · NLA required".
+    zero_trust: bool,
+    /// Card text, e.g. "Encrypted · TLS · NLA".
     pub(super) security_line: String,
     /// Menu text, e.g. "TLS · NLA".
     pub(super) security_short: String,
@@ -52,6 +53,7 @@ impl Default for Live {
             stats: None,
             host: String::new(),
             secure: false,
+            zero_trust: false,
             security_line: String::new(),
             security_short: String::new(),
             quality: String::new(),
@@ -66,6 +68,7 @@ impl Default for Live {
 impl Live {
     pub(super) fn new(spec: &Spec, traffic: Arc<Traffic>, rtt: Arc<AtomicU32>) -> Self {
         let secure = spec.tls != Policy::Insecure;
+        // until the server has answered, show what the connection asks for
         let (security_line, security_short) =
             security_labels(secure, spec.require_nla || spec.zero_trust, spec.zero_trust);
         Self {
@@ -73,6 +76,7 @@ impl Live {
             rtt: Some(rtt),
             host: spec.host.clone(),
             secure,
+            zero_trust: spec.zero_trust,
             security_line,
             security_short,
             quality: spec.speed.label().to_string(),
@@ -146,12 +150,20 @@ impl Live {
     }
 }
 
+impl Live {
+    /// The server chose (`nla`) or did not choose Network Level Authentication.
+    pub(super) fn set_nla(&mut self, nla: bool) {
+        (self.security_line, self.security_short) =
+            security_labels(self.secure, nla, self.zero_trust);
+    }
+}
+
 /// The security card line and the short menu label for a connection.
 fn security_labels(secure: bool, nla: bool, zero_trust: bool) -> (String, String) {
     let (line, short) = if !secure {
         ("Encrypted (TLS) · certificate NOT verified", "Unverified")
     } else if nla {
-        ("Encrypted · TLS · NLA required", "TLS · NLA")
+        ("Encrypted · TLS · NLA", "TLS · NLA")
     } else {
         ("Encrypted · TLS · certificate verified", "TLS")
     };
@@ -183,7 +195,7 @@ mod tests {
         );
         assert_eq!(
             security_labels(true, true, true).0,
-            "Encrypted · TLS · NLA required · zero trust"
+            "Encrypted · TLS · NLA · zero trust"
         );
     }
 

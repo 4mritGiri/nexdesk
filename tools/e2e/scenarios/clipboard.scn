@@ -1,0 +1,34 @@
+# Copy and paste between this computer and the remote one (the test server): a text copied
+# here is pasted there, a text copied there (F8) can be pasted here, and files copied in the
+# file manager here are uploaded there byte for byte.
+wait-window
+key ctrl+l
+expect-change 1500
+type test@127.0.0.1:${E2E_RDP_PORT}
+key Return
+expect-change 3000
+settle
+type test
+key Return
+wait-new-window 30
+settle
+# trust the test certificate
+click 578 483
+expect-color 100 200 f2f2f2 30000
+expect-log clipboard ready 10000
+# this computer -> remote: text
+copy hello from this computer ✓
+expect-log client text "hello from this computer ✓" 10000
+# remote -> this computer: text
+key F8
+expect-log offer text 3000
+expect-clipboard text from the test server ✓ 10000
+expect-log client pasted the text 1000
+# this computer -> remote: files
+copy-files ${E2E_HOME}/Documents/notes.txt "${E2E_HOME}/Documents/photo 1.bin"
+expect-log client files notes.txt, photo 1.bin 10000
+expect-log upload done 30000
+expect-file ${E2E_UPLOADS}/notes.txt "notes from this computer" 1000
+expect-same-file "${E2E_HOME}/Documents/photo 1.bin" "${E2E_UPLOADS}/photo 1.bin"
+wait 800
+shot 01-uploaded

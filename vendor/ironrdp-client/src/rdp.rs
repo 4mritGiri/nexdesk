@@ -58,6 +58,9 @@ pub enum RdpOutputEvent {
     ConnectionFailure(ironrdp_connector::ConnectorError),
     /// NexDesk patch: which step of connecting is running (for display and logs).
     Stage(&'static str),
+    /// NexDesk patch: the security the server chose, once known (`nla`: the sign-in is
+    /// checked before the session starts, CredSSP).
+    Security { nla: bool },
     PointerDefault,
     PointerHidden,
     PointerPosition {
@@ -674,6 +677,11 @@ where
         .map_err(|e| ironrdp_connector::custom_err!("TLS upgrade", e))?;
 
     let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
+    if let Some(s) = stages {
+        let _ = s.try_send(RdpOutputEvent::Security {
+            nla: connector.should_perform_credssp(),
+        });
+    }
 
     let erased_stream: Box<dyn AsyncReadWrite + Unpin + Send + Sync> = Box::new(tls_stream);
     let mut upgraded_framed = ironrdp_tokio::TokioFramed::new_with_leftover(erased_stream, leftover_bytes);

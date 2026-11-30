@@ -106,6 +106,7 @@ fn session_card(
     });
     let mbps = stats.map(|s| format!("{:.1} Mbps", s.down_bps * 8.0 / 1_000_000.0));
     let secure = stats.is_some_and(|s| s.secure);
+    let nla = stats.is_some_and(|s| s.security.contains("NLA"));
 
     let mut preview = div()
         .id(SharedString::from(format!("session-preview-{id}")))
@@ -196,8 +197,9 @@ fn session_card(
                 .font_family(MONO_FONT)
                 .text_color(muted())
                 .child(format!(
-                    "RDP / {} · {}",
+                    "RDP / {}{} · {}",
                     if secure { "TLS" } else { "TLS unverified" },
+                    if nla { " · NLA" } else { "" },
                     clock(info.elapsed)
                 ))
                 .child(

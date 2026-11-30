@@ -128,6 +128,9 @@ impl App {
         if let Some(active) = &self.session.clip_active {
             active.store(self.clip_sync, Ordering::Relaxed);
         }
+        if let (true, Some(c)) = (self.clip_sync, &self.session.clipboard) {
+            c.resync();
+        }
         self.show_toast(if self.clip_sync {
             "Clipboard sync on: copying here pastes on the remote"
         } else {

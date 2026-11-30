@@ -40,6 +40,7 @@ WORK=$(mktemp -d /tmp/nexdesk-e2e.XXXXXX)
 XVFB_PID=""
 APP_PID=""
 SERVER_PID=""
+NLA_PID=""
 # The app runs in its own process group, so the session windows it starts are stopped too.
 stop_app() {
     if [ -n "$APP_PID" ]; then
@@ -51,10 +52,11 @@ stop_app() {
 cleanup() {
     stop_app
     [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
+    [ -n "$NLA_PID" ] && kill "$NLA_PID" 2>/dev/null || true
     [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null || true
     if [ -n "${E2E_KEEP:-}" ]; then
         cp "$WORK"/*.log target/e2e/ 2>/dev/null
-        for h in "$WORK"/home-*; do cp "$h/.local/share/nexdesk/logs/console.log" "target/e2e/console-${h##*home-}.log" 2>/dev/null; done
+        for h in "$WORK"/home-*; do for k in console connection; do cp "$h/.local/share/nexdesk/logs/$k.log" "target/e2e/$k-${h##*home-}.log" 2>/dev/null; done; done
     fi
     rm -rf "$WORK"
 }
@@ -69,15 +71,22 @@ PORT=$((34000 + DISP))
 while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT + 1)); done
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=nexdesk-test -days 1 \
     -keyout "$WORK/key.pem" -out "$WORK/cert.pem" 2>/dev/null
-export E2E_RDP_PORT=$PORT E2E_SERVER_LOG="$WORK/server.log"
+export E2E_RDP_PORT=$PORT E2E_SERVER_LOG="$WORK/server.log" E2E_UPLOADS="$WORK/uploads"
 # files the server offers on F9: a small one (also present in Downloads, so Pull asks what to do)
 # and an 8 MB one served slowly enough to pause it
 mkdir -p "$WORK/files"
 printf 'hello from the test server\n' > "$WORK/files/report.txt"
 head -c 8388608 /dev/urandom > "$WORK/files/big.bin"
 target/debug/nexdesk-test-rdp --port "$PORT" --cert "$WORK/cert.pem" --key "$WORK/key.pem" \
-    --files "$WORK/files" --slow-ms 150 > "$E2E_SERVER_LOG" 2>&1 &
+    --files "$WORK/files" --slow-ms 150 --uploads "$E2E_UPLOADS" > "$E2E_SERVER_LOG" 2>&1 &
 SERVER_PID=$!
+# a second one that requires Network Level Authentication (sign-in before the session starts)
+NLA_PORT=$((PORT + 1))
+while ss -ltn 2>/dev/null | grep -q ":$NLA_PORT "; do NLA_PORT=$((NLA_PORT + 1)); done
+export E2E_NLA_PORT=$NLA_PORT E2E_NLA_LOG="$WORK/server-nla.log"
+target/debug/nexdesk-test-rdp --port "$NLA_PORT" --cert "$WORK/cert.pem" --key "$WORK/key.pem" \
+    --nla > "$E2E_NLA_LOG" 2>&1 &
+NLA_PID=$!
 
 # ---- fixtures ---------------------------------------------------------------------------
 make_home() {
@@ -129,6 +138,11 @@ make_home() {
     mkdir -p "$h/Downloads"
     printf 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n' > "$h/.config/user-dirs.dirs"
     printf 'my local copy\n' > "$h/Downloads/report.txt"
+    # files the clipboard scenario copies to the remote computer (one larger than a chunk,
+    # one with a space in its name)
+    mkdir -p "$h/Documents"
+    printf 'notes from this computer\n' > "$h/Documents/notes.txt"
+    head -c 2500000 /dev/urandom > "$h/Documents/photo 1.bin"
 }
 
 FAILED=0

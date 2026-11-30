@@ -44,6 +44,10 @@ pub struct Config {
     pub transfers: Transfers,
     /// Last texts copied in either direction (memory only).
     pub history: History,
+    /// Offer what is copied on this computer to the remote one ("clipboard sync"). While off,
+    /// local copies are neither announced nor served; transfers already under way, Send and
+    /// remote -> local copies keep working.
+    pub share_local: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Config {
@@ -58,6 +62,7 @@ impl Default for Config {
             prefetch_limit: 64 * 1024 * 1024,
             transfers: Transfers::default(),
             history: History::default(),
+            share_local: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
     }
 }
@@ -104,6 +109,14 @@ impl ClipboardHandle {
     /// Texts recently copied in either direction.
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    /// Announce what is on the local clipboard now (after clipboard sync was switched back on,
+    /// or this session's tab became the visible one).
+    pub fn resync(&self) {
+        if let Some(tx) = self.current.lock().ok().and_then(|g| g.clone()) {
+            let _ = tx.send(EngineMsg::Resync);
+        }
     }
 
     /// Put `text` on the remote clipboard (until something new is copied), ready for Ctrl+V
