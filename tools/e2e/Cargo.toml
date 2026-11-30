@@ -1,0 +1,12 @@
+[package]
+name = "nexdesk-e2e"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Drives the NexDesk window on an X server (Xvfb) from a scenario file: keys, clicks, screenshots, repaint timing."
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+x11rb = { version = "0.13", features = ["xtest"] }

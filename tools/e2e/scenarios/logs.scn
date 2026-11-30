@@ -1,0 +1,35 @@
+# Connection log with 750 visible events: must stay responsive (it froze before paging).
+# Window 1120x720; coordinates are inside the window.
+wait-window
+click 120 446
+expect-change 2000
+settle
+shot 01-connection-log
+# tick the first row: the selection bar appears
+click 293 192
+expect-change 1500
+settle
+shot 02-row-selected
+# Bulk Actions menu (stays visible on a narrow window), Escape closes it
+click 1015 149
+expect-change 1500
+settle
+shot 03-bulk-menu
+key Escape
+expect-change 1500
+settle
+# wheel scrolls the page, not the table sideways; the pager is at the bottom
+scroll 680 450 60
+settle
+shot 04-pager
+click 1066 645
+expect-change 1500
+settle
+shot 05-page-2
+# filter tab
+scroll 680 300 -60
+settle
+click 997 93
+expect-change 1500
+settle
+shot 06-failed-only

@@ -576,6 +576,8 @@ pub struct ConfigBuilder {
     color_depth: Option<u32>,
     performance_flags: Option<ironrdp_pdu::rdp::client_info::PerformanceFlags>,
     codecs: Vec<String>,
+    /// NexDesk patch: allow lossy bitmap compression (default true).
+    lossy_compression: Option<bool>,
     autologon: Option<bool>,
     enable_server_pointer: Option<bool>,
     pointer_software_rendering: Option<bool>,
@@ -777,6 +779,14 @@ impl ConfigBuilder {
     #[must_use]
     pub fn with_codecs(mut self, codecs: Vec<String>) -> Self {
         self.codecs = codecs;
+        self
+    }
+
+    /// NexDesk patch: allow (`true`, default) or forbid lossy bitmap compression. Forbidding it
+    /// keeps text pixel-exact at the cost of bandwidth.
+    #[must_use]
+    pub fn with_lossy_compression(mut self, enabled: bool) -> Self {
+        self.lossy_compression = Some(enabled);
         self
     }
 
@@ -1124,7 +1134,7 @@ impl ConfigBuilder {
         }
         let bitmap = ironrdp_connector::BitmapConfig {
             color_depth,
-            lossy_compression: true,
+            lossy_compression: self.lossy_compression.unwrap_or(true),
             codecs,
         };
 

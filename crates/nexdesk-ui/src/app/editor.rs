@@ -98,11 +98,13 @@ impl NexDeskApp {
                 || p.dynamic_resize
                 || p.color_depth != 0
                 || p.max_fps != 0
+                || p.optimize != nexdesk_core::profiles::Optimize::Auto
                 || !p.ssh_tunnel.is_empty()
                 || !p.vpn.is_empty(),
             speed: p.speed,
             color_depth: p.color_depth,
             max_fps: p.max_fps,
+            optimize: p.optimize,
             ssh,
             vpn: p.vpn.clone(),
             vpn_down_after: p.vpn_down_after,
@@ -145,6 +147,12 @@ impl NexDeskApp {
             self.card_menu = None;
         } else if self.sec_check.is_some() {
             self.sec_check = None;
+        } else if self.tables.bulk_menu.is_some() || self.tables.menu.is_some() {
+            self.tables.bulk_menu = None;
+            self.tables.menu = None;
+        } else if self.quick_open {
+            self.quick_open = false;
+            window.focus(&self.root_focus, cx);
         } else if self.sort_menu_open {
             self.sort_menu_open = false;
         } else if self.menu_open {
@@ -170,7 +178,10 @@ impl NexDeskApp {
         } else if self.editor.is_some() {
             self.editor = None;
         } else if self.vault_dialog.is_some()
-            && self.vault_dialog != Some(VaultDlg::ShowRecoveryKey)
+            && !matches!(
+                self.vault_dialog,
+                Some(VaultDlg::ShowRecoveryKey | VaultDlg::VerifyRecoveryKey)
+            )
         {
             self.vault_dialog = None;
         } else {
@@ -273,6 +284,20 @@ impl NexDeskApp {
         cx.notify();
     }
 
+    /// "Picture" (sharp text / smooth motion) picked in the editor.
+    pub(super) fn set_editor_optimize(
+        &mut self,
+        v: nexdesk_core::profiles::Optimize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ed) = self.editor.as_mut() {
+            ed.optimize = v;
+            ed.open_dropdown = None;
+        }
+        self.save_editor(cx);
+        cx.notify();
+    }
+
     /// Colour depth (`"depth"`) or frame-rate limit (`"fps"`) picked in the editor.
     pub(super) fn set_editor_number(&mut self, which: &str, v: u8, cx: &mut Context<Self>) {
         if let Some(ed) = self.editor.as_mut() {
@@ -335,6 +360,7 @@ impl NexDeskApp {
             zero_trust: ed.zero_trust,
             color_depth: ed.color_depth,
             max_fps: ed.max_fps,
+            optimize: ed.optimize,
             ssh_tunnel: ed.ssh.read(cx).value().trim().to_string(),
             vpn: ed.vpn.clone(),
             vpn_down_after: ed.vpn_down_after && !ed.vpn.is_empty(),

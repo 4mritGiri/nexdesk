@@ -295,6 +295,38 @@ pub fn encode_recovery_key(k: &[u8; 32]) -> String {
         .join("-")
 }
 
+/// Groups (0-based) of a recovery key the user is asked to type back after creating the
+/// vault: three different ones, chosen at random, in ascending order.
+pub fn recovery_check_groups() -> [usize; 3] {
+    const GROUPS: usize = 13;
+    let mut picked: Vec<usize> = Vec::with_capacity(3);
+    while picked.len() < 3 {
+        let mut b = [0u8; 1];
+        getrandom::getrandom(&mut b).expect("operating system random number generator failed");
+        // 247 = 19 * 13: reject the top values so every group is equally likely
+        if b[0] < 247 {
+            let g = usize::from(b[0]) % GROUPS;
+            if !picked.contains(&g) {
+                picked.push(g);
+            }
+        }
+    }
+    picked.sort_unstable();
+    [picked[0], picked[1], picked[2]]
+}
+
+/// Does `typed` equal group `index` of `key` (case, spaces and dashes ignored)?
+pub fn recovery_group_matches(key: &str, index: usize, typed: &str) -> bool {
+    let clean: String = typed
+        .chars()
+        .filter(|c| !matches!(c, '-' | ' ' | '\t'))
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    key.split('-')
+        .nth(index)
+        .is_some_and(|g| !clean.is_empty() && g == clean)
+}
+
 pub fn decode_recovery_key(s: &str) -> Option<[u8; 32]> {
     let (mut buf, mut bits) = (0u32, 0u32);
     let mut out = Vec::with_capacity(32);
@@ -600,6 +632,21 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_key_check() {
+        let key = encode_recovery_key(&[7u8; 32]);
+        for _ in 0..50 {
+            let g = recovery_check_groups();
+            assert!(g[0] < g[1] && g[1] < g[2] && g[2] < 13);
+        }
+        let third = key.split('-').nth(2).unwrap().to_string();
+        assert!(recovery_group_matches(&key, 2, &third.to_lowercase()));
+        assert!(recovery_group_matches(&key, 2, &format!(" {third} ")));
+        assert!(!recovery_group_matches(&key, 3, &third) || key.split('-').nth(3) == Some(&third));
+        assert!(!recovery_group_matches(&key, 2, ""));
+        assert!(!recovery_group_matches(&key, 13, &third));
+    }
 
     const FAST: KdfParams = KdfParams {
         m_kib: 64,

@@ -101,6 +101,8 @@ pub struct Settings {
     pub vault_lock_on_screen_lock: bool,
     /// Where connection passwords are saved (chosen on first start).
     pub password_store: PasswordStore,
+    /// Recent quick connects (`user@host`), newest first.
+    pub quick_recent: Vec<String>,
 }
 
 /// Where connection passwords are saved.
@@ -156,6 +158,7 @@ impl Default for Settings {
             vault_autolock_min: 15,
             vault_lock_on_screen_lock: true,
             password_store: PasswordStore::Ask,
+            quick_recent: Vec::new(),
         }
     }
 }
@@ -201,6 +204,14 @@ impl Settings {
                 "password_store" => {
                     s.password_store = PasswordStore::parse(v).unwrap_or(s.password_store)
                 }
+                "quick_recent" => {
+                    s.quick_recent = v
+                        .split(',')
+                        .filter(|e| crate::quick::parse(e).is_ok())
+                        .take(crate::quick::RECENT)
+                        .map(str::to_string)
+                        .collect()
+                }
                 "vault_lock_on_screen_lock" => {
                     s.vault_lock_on_screen_lock = b(v, s.vault_lock_on_screen_lock)
                 }
@@ -212,7 +223,7 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nvault_autolock_min={}\nvault_lock_on_screen_lock={}\npassword_store={}\n",
+            "theme={}\ngrid_view={}\nsidebar_collapsed={}\ndefault_speed={}\nstart_fullscreen={}\ntls={}\nkey_capture={}\nnative_frame={}\nprefer_x11={}\ndrop_paste={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nvault_autolock_min={}\nvault_lock_on_screen_lock={}\npassword_store={}\nquick_recent={}\n",
             self.theme.key(),
             self.grid_view,
             self.sidebar_collapsed,
@@ -228,7 +239,8 @@ impl Settings {
             self.window_maximized,
             self.vault_autolock_min,
             self.vault_lock_on_screen_lock,
-            self.password_store.key()
+            self.password_store.key(),
+            self.quick_recent.join(",")
         )
     }
 
@@ -271,6 +283,7 @@ mod tests {
             vault_autolock_min: 5,
             vault_lock_on_screen_lock: false,
             password_store: PasswordStore::Keyring,
+            quick_recent: vec!["admin@10.0.0.5".into(), "srv:3390".into()],
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

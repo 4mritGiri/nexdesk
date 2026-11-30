@@ -410,6 +410,25 @@ fn build_connector(
         connector_config.enable_audio_playback = false;
     }
 
+    // NexDesk patch: advertise only codecs this build can decode. ironrdp-pdu's `qoi`/`qoiz`
+    // features can be switched on by another crate in the same build (Cargo feature
+    // unification) while ironrdp-session here has no decoder for them; a server that picked
+    // one would send frames that are dropped ("Unsupported codec ID") and the picture stays black.
+    if let Some(bitmap) = connector_config.bitmap.as_mut() {
+        use ironrdp_pdu::rdp::capability_sets::CodecProperty;
+
+        bitmap.codecs.0.retain(|codec| {
+            matches!(
+                codec.property,
+                CodecProperty::RemoteFx(_)
+                    | CodecProperty::ImageRemoteFx(_)
+                    | CodecProperty::NsCodec(_)
+                    | CodecProperty::Ignore
+                    | CodecProperty::None
+            ) || cfg!(all(feature = "qoi", feature = "qoiz"))
+        });
+    }
+
     // Honor the runtime QOI/QOIZ codec toggles. Both codecs are compiled in and advertised by
     // default, but can be disabled at runtime; when disabled we drop them from the advertised
     // bitmap codec list so the server won't negotiate them.

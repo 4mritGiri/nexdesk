@@ -71,7 +71,7 @@ fn platform() -> MajorPlatformType {
 
 pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<Started> {
     use ironrdp_pdu::rdp::client_info::PerformanceFlags as P;
-    use nexdesk_core::profiles::Speed;
+    use nexdesk_core::profiles::{Optimize, Speed};
 
     let mut builder = ConfigBuilder::new()
         .with_destination(Destination::new(spec.host.clone())?)
@@ -116,11 +116,25 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
             balanced | P::DISABLE_THEMING | P::DISABLE_CURSOR_SHADOW | P::DISABLE_CURSORSETTINGS
         }
     };
+    let flags = match spec.optimize {
+        // ClearType edges are what blur first under lossy codecs; Text keeps them crisp.
+        Optimize::Text => flags | P::ENABLE_FONT_SMOOTHING,
+        Optimize::Motion => flags - P::ENABLE_FONT_SMOOTHING,
+        Optimize::Auto => flags,
+    };
     builder = builder.with_performance_flags(flags);
     if spec.color_depth != 0 {
         builder = builder.with_color_depth(u32::from(spec.color_depth));
+    } else if spec.optimize == Optimize::Text {
+        builder = builder.with_color_depth(32);
     } else if spec.speed == Speed::Slow {
         builder = builder.with_color_depth(16);
+    }
+    if spec.optimize == Optimize::Text {
+        // Lossless only: plain bitmaps / QOI, no RemoteFX (its quantisation blurs text).
+        builder = builder
+            .with_codecs(vec!["remotefx:off".into()])
+            .with_lossy_compression(false);
     }
     let mut config = builder.build()?;
 

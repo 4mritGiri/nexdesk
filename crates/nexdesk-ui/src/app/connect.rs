@@ -109,11 +109,32 @@ impl NexDeskApp {
 
         self.password_error = None;
         self.password_dialog = false;
+        self.quick_profile = None;
 
         cx.notify();
     }
 
     pub(super) fn connect_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(profile) = self.quick_profile.clone() {
+            let password = self.password_input.read(cx).value();
+            if password.is_empty() {
+                self.password_error = Some("Password is required.".into());
+                cx.notify();
+                return;
+            }
+            // never saved: there is no connection to file it under
+            match self.launch(profile, Secret::new(password.to_string()), false, cx) {
+                Ok(id) => {
+                    self.password_input.update(cx, |i, cx| i.reset(cx));
+                    self.password_dialog = false;
+                    self.quick_profile = None;
+                    self.state.status = format!("Quick connect: session #{id} is connecting...");
+                }
+                Err(e) => self.password_error = Some(e),
+            }
+            cx.notify();
+            return;
+        }
         let Some(index) = self.selected_profile else {
             self.state.status = "Select a connection first.".into();
             cx.notify();

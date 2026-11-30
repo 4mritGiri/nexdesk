@@ -726,6 +726,14 @@ mod tests {
         }
     }
 
+    /// The tests share one X server and its CLIPBOARD selection: run them one at a time
+    /// (in parallel they take the selection from each other and fail at random).
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn spawn() -> Option<(X11Transport, Receiver<TransportEvent>)> {
         std::env::var_os("DISPLAY")?;
         let (tx, rx) = channel();
@@ -767,6 +775,7 @@ mod tests {
 
     #[test]
     fn small_text_between_two_clients() {
+        let _turn = turn();
         let (Some((a, _arx)), Some((b, brx))) = (spawn(), spawn()) else {
             eprintln!("skipped: no X server (run under xvfb-run)");
             return;
@@ -794,6 +803,7 @@ mod tests {
 
     #[test]
     fn large_payload_uses_incr_both_ways() {
+        let _turn = turn();
         let (Some((a, _arx)), Some((b, brx))) = (spawn(), spawn()) else {
             eprintln!("skipped: no X server (run under xvfb-run)");
             return;
@@ -808,6 +818,7 @@ mod tests {
 
     #[test]
     fn ownership_handover_and_disown() {
+        let _turn = turn();
         let (Some((a, arx)), Some((b, brx))) = (spawn(), spawn()) else {
             eprintln!("skipped: no X server (run under xvfb-run)");
             return;

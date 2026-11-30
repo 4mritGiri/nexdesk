@@ -4,6 +4,7 @@
 
 ### Changed
 - UI crate reorganised into `app/`, `shell/`, `screens/` and `components/`; the 3,400 line `app.rs` is split by responsibility.
+- RDP viewer: the 2,850 line `app.rs` is split into `app/` by responsibility (tabs, connection, input, layout, cursor, toolbar, files, dialogs, render, events); the visible session's state is one `Session` value instead of 30 fields copied on every tab switch.
 - One `Button`, one modal scaffold, shared `badge`, `card`, `page_header`, `segmented` and `stat_card` replace per-screen copies.
 - Sidebar is generated from the tables in `navigation.rs`, with live counters and a user dock.
 - Connections and Sessions screens use the card and badge design.

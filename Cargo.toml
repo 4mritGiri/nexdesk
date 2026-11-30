@@ -11,6 +11,8 @@ members = [
     "crates/nexdesk-crypto",
     "crates/nexdesk-peer",
     "crates/nexdesk-network",
+    "tools/e2e",
+    "tools/rdp-test-server",
 ]
 
 [workspace.package]

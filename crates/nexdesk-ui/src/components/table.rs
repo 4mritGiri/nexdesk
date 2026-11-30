@@ -1048,25 +1048,32 @@ pub fn data_table(t: Table, tables: &Tables, cx: &mut Context<NexDeskApp>) -> im
         body = body.child(row);
     }
 
-    super::layout::card().w_full().font_family(UI_FONT).child(
-        div()
-            .id(SharedString::from(format!("{id}-scroll")))
-            .w_full()
-            .overflow_x_scroll()
-            .child(
-                div()
-                    .w_full()
-                    .min_w(px(min_w))
-                    .flex()
-                    .flex_col()
-                    .children(bulk_bar)
-                    .child(head)
-                    .child(body)
-                    .when(paged && keys.len() > PAGE_SIZE, |d| {
-                        d.child(pager(id, first, page_rows, keys.len(), cx))
-                    }),
-            ),
-    )
+    // The bulk bar and the pager stay outside the sideways scroll, so their buttons are
+    // always visible.
+    super::layout::card()
+        .w_full()
+        .font_family(UI_FONT)
+        .children(bulk_bar)
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-scroll")))
+                .w_full()
+                .overflow_x_scroll()
+                // the mouse wheel scrolls the page; only a sideways gesture (or Shift) moves this
+                .restrict_scroll_to_axis()
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(min_w))
+                        .flex()
+                        .flex_col()
+                        .child(head)
+                        .child(body),
+                ),
+        )
+        .when(paged && keys.len() > PAGE_SIZE, |d| {
+            d.child(pager(id, first, page_rows, keys.len(), cx))
+        })
 }
 
 /// Primary line plus a dim caption, the usual first column.

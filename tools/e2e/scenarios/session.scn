@@ -1,0 +1,38 @@
+# The session window against the local test RDP server (account test/test):
+# quick connect from the manager, password, trust the throwaway certificate, picture,
+# mouse and keyboard reach the server, the session menu and the transfer panel.
+wait-window
+key ctrl+l
+expect-change 1500
+type test@127.0.0.1:${E2E_RDP_PORT}
+key Return
+expect-change 1500
+settle
+shot 01-password
+type test
+key Return
+wait-new-window 30
+settle
+shot 02-trust-certificate
+click 578 483
+expect-log connected 20000
+# the white bar of the test pattern: the picture really arrived
+expect-color 100 200 f2f2f2 30000
+wait 400
+shot 03-connected
+click 640 400
+expect-log mouse left down 3000
+type a
+expect-log key 0x1e down 3000
+click 1208 20
+expect-change 1500
+wait 400
+shot 04-menu
+# Escape closes the menu and is not sent to the remote computer
+key Escape
+expect-change 1500
+expect-no-log key 0x01 1000
+click 1109 20
+expect-change 1500
+wait 400
+shot 05-transfer-panel

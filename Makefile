@@ -16,13 +16,14 @@ APT_DEPS  := build-essential pkg-config clang libclang-dev libpipewire-0.3-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxi-dev \
   libfontconfig1-dev libvulkan-dev libssl-dev
 
-.PHONY: help deps check-deps build debug test check portable linux linux-arm64 windows macos all deb install clean
+.PHONY: help deps check-deps build debug test e2e check portable linux linux-arm64 windows macos all deb install clean
 
 help:
 	@echo "make deps        install Ubuntu/Debian build packages (sudo)"
 	@echo "make build       release build of everything for this computer (default)"
 	@echo "make debug       debug build"
 	@echo "make test        run tests"
+	@echo "make e2e         GUI end-to-end scenarios on a private Xvfb (screenshots in target/e2e/)"
 	@echo "make portable   viewer, agent and relay only (Windows, macOS and Linux; no GUI toolkit needed)"
 	@echo "make deb         build the .deb package into dist/"
 	@echo "make all         build for every platform below that is set up"
@@ -46,6 +47,9 @@ debug: check-deps
 
 test: check-deps
 	$(CARGO) test --workspace $(FEATURES)
+
+e2e:
+	scripts/e2e.sh
 
 check: check-deps
 	$(CARGO) check --workspace --all-targets $(FEATURES)

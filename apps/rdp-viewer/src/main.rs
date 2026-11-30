@@ -42,8 +42,9 @@ OPTIONS:
   --no-clipboard         disable clipboard redirection (text, images, files)
   --require-nla          refuse servers without Network Level Authentication (CredSSP)
   --zero-trust           no clipboard or file transfer in either direction; implies --require-nla
-  --color-depth BITS     16, 24 or 32 (default: from --perf)
+  --color-depth BITS     16 or 32 (default: from --perf; 15 and 24 are rounded)
   --max-fps N            draw at most N frames a second (default: no limit)
+  --optimize MODE        auto | text (sharp, lossless) | motion (smooth, lossy)
   --ssh-tunnel JUMP      reach the server through SSH: [user@]host[:port] (keys/agent only)
   --vpn UUID             bring this NetworkManager VPN up first (never connects without it)
   --vpn-down-after       take that VPN down after the session if NexDesk brought it up
@@ -87,6 +88,7 @@ struct Args {
     zero_trust: bool,
     color_depth: Option<u8>,
     max_fps: u8,
+    optimize: Option<nexdesk_core::profiles::Optimize>,
     ssh_tunnel: Option<String>,
     vpn: Option<String>,
     vpn_down_after: bool,
@@ -124,6 +126,7 @@ fn parse_args() -> Result<Option<Args>> {
         zero_trust: false,
         color_depth: None,
         max_fps: 0,
+        optimize: None,
         ssh_tunnel: None,
         vpn: None,
         vpn_down_after: false,
@@ -151,13 +154,20 @@ fn parse_args() -> Result<Option<Args>> {
             "--require-nla" => a.require_nla = true,
             "--zero-trust" => a.zero_trust = true,
             "--color-depth" => {
-                let v: u8 = val("--color-depth")?.parse().context("--color-depth")?;
-                if !nexdesk_core::profiles::COLOR_DEPTHS.contains(&v) {
-                    bail!("--color-depth: use 16, 24 or 32");
-                }
+                let v: i64 = val("--color-depth")?.parse().context("--color-depth")?;
+                let Some(v) = nexdesk_core::profiles::normalize_depth(v) else {
+                    bail!("--color-depth: use 16 or 32");
+                };
                 a.color_depth = Some(v);
             }
             "--max-fps" => a.max_fps = val("--max-fps")?.parse().context("--max-fps")?,
+            "--optimize" => {
+                let v = val("--optimize")?;
+                a.optimize = Some(
+                    nexdesk_core::profiles::Optimize::parse(&v)
+                        .context("--optimize: use auto, text or motion")?,
+                );
+            }
             "--vpn" => {
                 let v = val("--vpn")?;
                 if !nexdesk_core::vpn::valid_uuid(&v) {
@@ -283,11 +293,15 @@ fn main() -> Result<()> {
         zero_trust,
         color_depth: args.color_depth.unwrap_or_else(|| {
             file.get_int("session bpp")
-                .and_then(|v| u8::try_from(v).ok())
-                .filter(|v| nexdesk_core::profiles::COLOR_DEPTHS.contains(v))
+                .and_then(nexdesk_core::profiles::normalize_depth)
                 .unwrap_or(0)
         }),
         max_fps: args.max_fps,
+        optimize: args.optimize.unwrap_or_else(|| {
+            file.get_str("nexdesk optimize")
+                .and_then(nexdesk_core::profiles::Optimize::parse)
+                .unwrap_or_default()
+        }),
         // only from the command line (the manager), never from an .rdp file
         ssh_tunnel: args.ssh_tunnel.clone().unwrap_or_default(),
         vpn: args.vpn.clone().unwrap_or_default(),

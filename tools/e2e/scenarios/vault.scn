@@ -1,0 +1,35 @@
+# New vault: master password, recovery key, then the 3-group check (a wrong answer here;
+# the matching itself is unit tested). Escape must not skip the check.
+wait-window
+click 70 310
+expect-change 2000
+settle
+click 1034 92
+expect-change 1500
+settle
+type correct horse 42
+click 550 464
+type correct horse 42
+click 712 523
+expect-change 30000
+wait 1000
+settle
+shot 01-recovery-key
+click 690 499
+expect-change 2000
+settle
+shot 02-verify
+type ZZZZ
+key Return
+settle
+shot 03-enter-moves-on
+type YYYY
+key Return
+settle
+type XXXX
+key Return
+expect-change 2000
+settle
+shot 04-wrong-groups
+key Escape
+expect-same 800

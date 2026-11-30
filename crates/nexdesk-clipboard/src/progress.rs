@@ -3,6 +3,8 @@
 //! The engine and the file server report into a shared [`Transfers`]; the UI takes cheap
 //! snapshots. Only the most recent entries are kept.
 
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 const KEEP: usize = 50;
@@ -12,6 +14,37 @@ pub enum TransferState {
     Running,
     Done,
     Failed(String),
+}
+
+/// What to do with a pulled item whose name already exists in the target folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnCollision {
+    /// Overwrite the existing item.
+    Replace,
+    /// Save under a free name: "report (1).pdf".
+    KeepBoth,
+    /// Leave the existing item, do not save this one.
+    Skip,
+    /// Replace only when the remote file was changed more recently.
+    KeepNewer,
+}
+
+/// "These names already exist in `dir`": the question the save worker waits on.
+#[derive(Debug)]
+pub struct CollisionAsk {
+    pub dir: PathBuf,
+    /// Names that already exist.
+    pub names: Vec<String>,
+    /// Items being saved in all.
+    pub total: usize,
+    reply: Sender<OnCollision>,
+}
+
+impl CollisionAsk {
+    /// Answer; the save continues at once. Dropping the question keeps both copies.
+    pub fn answer(self, choice: OnCollision) {
+        let _ = self.reply.send(choice);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +79,10 @@ struct Inner {
     notice: Option<String>,
     /// Transfers the user cancelled; their readers and writers stop at the next chunk.
     cancelled: std::collections::HashSet<u64>,
+    /// A Pull waiting for the user's answer about existing names.
+    collision: Option<CollisionAsk>,
+    /// Folder the last Pull saved into ("Open folder").
+    saved_dir: Option<PathBuf>,
 }
 
 /// Shared transfer registry (cheap to clone).
@@ -147,6 +184,40 @@ impl Transfers {
     /// The pending notice, if any (returned once).
     pub fn take_notice(&self) -> Option<String> {
         self.with(|i| i.notice.take())
+    }
+
+    /// Ask the UI what to do with existing names; the answer arrives on the returned channel.
+    pub fn ask_collision(
+        &self,
+        dir: PathBuf,
+        names: Vec<String>,
+        total: usize,
+    ) -> Receiver<OnCollision> {
+        let (tx, rx) = channel();
+        self.with(|i| {
+            i.collision = Some(CollisionAsk {
+                dir,
+                names,
+                total,
+                reply: tx,
+            })
+        });
+        rx
+    }
+
+    /// The pending "already exists" question, if any (returned once).
+    pub fn take_collision(&self) -> Option<CollisionAsk> {
+        self.with(|i| i.collision.take())
+    }
+
+    /// Record the folder a Pull saved into.
+    pub fn saved_to(&self, dir: PathBuf) {
+        self.with(|i| i.saved_dir = Some(dir));
+    }
+
+    /// Folder the last Pull saved into.
+    pub fn saved_dir(&self) -> Option<PathBuf> {
+        self.with(|i| i.saved_dir.clone())
     }
 
     /// Newest first.

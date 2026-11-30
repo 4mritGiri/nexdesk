@@ -10,6 +10,7 @@ mod editor;
 mod logactions;
 mod passwords;
 mod probe;
+mod quick;
 mod remote;
 mod render;
 mod runtime;
@@ -84,7 +85,8 @@ gpui::actions!(
         AppTabNext,
         AppTabPrev,
         AppNewConnection,
-        AppImport
+        AppImport,
+        AppQuickConnect
     ]
 );
 
@@ -96,6 +98,12 @@ pub struct NexDeskApp {
     pub selected_profile: Option<usize>,
 
     pub password_dialog: bool,
+    /// Quick-connect popover is open.
+    pub(crate) quick_open: bool,
+    pub(crate) quick_input: Entity<TextInput>,
+    pub(crate) quick_error: Option<String>,
+    /// Unsaved connection being started by quick connect (the password dialog uses it).
+    pub(crate) quick_profile: Option<Profile>,
     pub password_input: Entity<TextInput>,
     pub password_error: Option<String>,
 
@@ -190,6 +198,8 @@ pub struct NexDeskApp {
     vault_error: Option<String>,
     /// Recovery key to display once after creating the vault.
     vault_new_key: Option<String>,
+    /// Groups of the new recovery key asked for by [`VaultDlg::VerifyRecoveryKey`].
+    vault_verify: [usize; 3],
     save_pw: bool,
     /// Network scan for computers with RDP enabled (Devices page).
     pub scan: Option<nexdesk_core::discover::Scan>,
@@ -231,6 +241,8 @@ pub enum VaultDlg {
     UseRecovery,
     ChangeMaster,
     ShowRecoveryKey,
+    /// Type back three groups of the new recovery key, so it was really written down.
+    VerifyRecoveryKey,
 }
 
 /// One line of the security check: (level "OK" / "WARN" / "BAD" / "INFO", title, detail).
@@ -280,6 +292,8 @@ pub struct Editor {
     color_depth: u8,
     /// Frame-rate limit (0 = none).
     max_fps: u8,
+    /// Sharp text or smooth motion.
+    optimize: nexdesk_core::profiles::Optimize,
     /// SSH jump host `[user@]host[:port]`.
     ssh: Entity<TextInput>,
     /// NetworkManager VPN (UUID) brought up first; empty = none.
@@ -338,6 +352,10 @@ impl NexDeskApp {
             form: Profile::default(),
             selected_profile: None,
             password_dialog: false,
+            quick_open: false,
+            quick_input: make_input(cx, "administrator@172.31.203.37", ""),
+            quick_error: None,
+            quick_profile: None,
             password_input,
             password_error: None,
             editor: None,
@@ -401,6 +419,7 @@ impl NexDeskApp {
             vault_reveal: false,
             vault_error: None,
             vault_new_key: None,
+            vault_verify: [0, 1, 2],
             save_pw: false,
             scan: None,
             remote_addr: make_input(cx, "Address (192.168.1.20) or 9-digit ID", ""),
@@ -450,6 +469,20 @@ impl NexDeskApp {
         cx.subscribe(&c, |this, _, _: &TextInputEvent, cx| {
             this.send_chat(cx);
             cx.notify();
+        })
+        .detach();
+        let q = me.quick_input.clone();
+        cx.subscribe_in(&q, window, |this, _, _: &TextInputEvent, window, cx| {
+            if this.quick_open {
+                this.quick_connect(window, cx);
+            }
+        })
+        .detach();
+        // a new character clears the last complaint
+        cx.observe(&q, |this, _, cx| {
+            if this.quick_error.take().is_some() {
+                cx.notify();
+            }
         })
         .detach();
         cx.subscribe_in(&p, window, |this, _, _: &TextInputEvent, window, cx| {
@@ -697,6 +730,7 @@ impl NexDeskApp {
             ("nav-log-con", "Go to Diagnostic Console", "Logs"),
             ("nav-set", "Open Preferences / Settings", "Screen"),
             ("act-new", "New Connection", "⌘N"),
+            ("act-quick", "Quick Connect (user@host)", "⌘L"),
             ("act-client", "Add Custom Client", "Action"),
             ("act-scan", "Scan Local Network for RDP", "Action"),
             ("act-vault", "Lock / Unlock Keychain Vault", "Action"),
@@ -719,6 +753,10 @@ impl NexDeskApp {
             "nav-log-con" => self.navigate(Screen::Logs(LogKind::Console), cx),
             "nav-set" => self.navigate(Screen::Settings, cx),
             "act-new" => self.open_editor_new(window, cx),
+            "act-quick" => {
+                self.quick_open = false;
+                self.toggle_quick(window, cx)
+            }
             "act-client" => self.open_client_dialog(window, cx),
             "act-scan" => {
                 self.navigate(Screen::Devices, cx);

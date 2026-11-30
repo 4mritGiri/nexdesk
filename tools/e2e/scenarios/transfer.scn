@@ -1,0 +1,53 @@
+# Files copied on the remote computer (test server, F9): they download on their own (small
+# enough to prefetch), the panel opens, a download can be paused and resumed, Pull saves them
+# into Downloads, where report.txt already exists, so NexDesk asks; then the server drops the
+# connection (F12) and the session reconnects by itself.
+wait-window
+key ctrl+l
+expect-change 1500
+type test@127.0.0.1:${E2E_RDP_PORT}
+key Return
+expect-change 1500
+settle
+type test
+key Return
+wait-new-window 30
+settle
+click 578 483
+expect-color 100 200 f2f2f2 30000
+expect-log clipboard ready 10000
+key F9
+expect-log range big.bin 10000
+# the panel opened by itself for the new download
+wait 800
+shot 01-downloading
+# Pause: no more chunks are asked for
+click 1120 670
+wait 500
+mark
+expect-no-log range big.bin 1500
+shot 02-paused
+# Resume
+click 1120 670
+expect-log range big.bin 3000
+# Pull into ~/Downloads
+click 1199 581
+expect-log range report.txt 30000
+wait 1500
+shot 03-already-exists
+# Enter = Keep both
+key Return
+expect-file ${E2E_HOME}/Downloads/report (1).txt "hello from the test server" 10000
+expect-file ${E2E_HOME}/Downloads/report.txt "my local copy" 1000
+expect-file ${E2E_HOME}/Downloads/big.bin 10000
+wait 800
+shot 04-saved
+# the server drops the connection; the session comes back on its own
+key F12
+expect-log dropping the connection 3000
+wait 1000
+shot 05-connection-lost
+expect-log connected 30000
+expect-color 100 200 f2f2f2 30000
+wait 500
+shot 06-reconnected

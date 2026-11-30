@@ -329,6 +329,7 @@ pub fn vault_dialog_view(
     inputs: [Entity<TextInput>; 3],
     error: Option<String>,
     new_key: Option<String>,
+    verify: [usize; 3],
     reveal: bool,
     cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
@@ -428,6 +429,12 @@ pub fn vault_dialog_view(
             "This is the ONLY way to recover the vault if you forget your master password. Store it somewhere safe and offline.",
             "shield",
         ),
+        VaultDlg::VerifyRecoveryKey => (
+            "Confirm Your Recovery Key",
+            "Three groups from the key you saved",
+            "Type the groups below from the copy you saved (not from the screen). This makes sure the key was written down correctly before you rely on it.",
+            "key",
+        ),
     };
 
     let mut body = div().flex().flex_col().gap_3();
@@ -443,9 +450,56 @@ pub fn vault_dialog_view(
         VaultDlg::UseRecovery => {
             body = body.child(pw_field("RECOVERY KEY", RECOVERY_HINT, rec, cx));
         }
+        VaultDlg::VerifyRecoveryKey => {
+            let mut row = div().flex().gap_3();
+            for (g, input) in verify.into_iter().zip([pw1, pw2, rec]) {
+                let handle = input.read(cx).focus_handle.clone();
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted())
+                                .child(format!("GROUP {} OF 13", g + 1)),
+                        )
+                        .child(
+                            div()
+                                .h(px(44.))
+                                .px_3()
+                                .rounded(px(10.))
+                                .bg(input_bg())
+                                .border_1()
+                                .border_color(accent())
+                                .flex()
+                                .items_center()
+                                .font_family("Monospace")
+                                .cursor(CursorStyle::IBeam)
+                                .on_mouse_down(MouseButton::Left, move |_e, window, cx| {
+                                    window.focus(&handle, cx);
+                                })
+                                .child(div().w_full().child(input)),
+                        ),
+                );
+            }
+            body =
+                body.child(row)
+                    .child(div().text_xs().text_color(dim()).child(
+                        "Groups are the 4-character blocks between dashes, counted from the left.",
+                    ));
+        }
         VaultDlg::ShowRecoveryKey => {
             let key = new_key.clone().unwrap_or_default();
             let copy = key.clone();
+            // two lines that break between groups, never inside one
+            let groups: Vec<&str> = key.split('-').collect();
+            let half = groups.len().div_ceil(2);
+            let lines = [groups[..half].join("-"), groups[half..].join("-")];
             body = body
                 .child(
                     div()
@@ -457,7 +511,10 @@ pub fn vault_dialog_view(
                         .font_family("Monospace")
                         .text_sm()
                         .text_color(text())
-                        .child(key),
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(lines.into_iter().filter(|l| !l.is_empty())),
                 )
                 .child(
                     Button::new("vault-copy-key", "Copy Recovery Key")
@@ -476,8 +533,13 @@ pub fn vault_dialog_view(
         VaultDlg::Unlock | VaultDlg::UseRecovery => "Unlock Vault",
         VaultDlg::ChangeMaster => "Update Password",
         VaultDlg::ShowRecoveryKey => "I have saved the key",
+        VaultDlg::VerifyRecoveryKey => "Confirm",
     };
 
+    let gated = matches!(
+        kind,
+        VaultDlg::ShowRecoveryKey | VaultDlg::VerifyRecoveryKey
+    );
     let icon_bg_tint = if kind == VaultDlg::ShowRecoveryKey {
         warn_soft()
     } else {
@@ -541,7 +603,7 @@ pub fn vault_dialog_view(
                                     .child(subtitle),
                             ),
                     )
-                    .when(kind != VaultDlg::ShowRecoveryKey, |d| {
+                    .when(!gated, |d| {
                         d.child(
                             div()
                                 .id("vault-dlg-close")
@@ -589,6 +651,15 @@ pub fn vault_dialog_view(
                                         })),
                                 )
                             })
+                            .when(kind == VaultDlg::VerifyRecoveryKey, |d| {
+                                d.child(
+                                    Button::new("vault-show-key-again", "Show key again")
+                                        .icon("eye")
+                                        .on_click(cx.listener(|this, _e, w, cx| {
+                                            this.open_vault_dialog(VaultDlg::ShowRecoveryKey, w, cx)
+                                        })),
+                                )
+                            })
                             .when(kind == VaultDlg::UseRecovery, |d| {
                                 d.child(
                                     Button::new("vault-use-master", "Use master password")
@@ -604,7 +675,7 @@ pub fn vault_dialog_view(
                             .flex()
                             .gap_2()
                             // Skip / Cancel
-                            .when(kind != VaultDlg::ShowRecoveryKey, |d| {
+                            .when(!gated, |d| {
                                 d.child(
                                     Button::new(
                                         "vault-cancel",

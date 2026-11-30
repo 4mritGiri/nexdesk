@@ -136,6 +136,11 @@ impl TextInput {
         self.content.clone()
     }
 
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = text.into();
+        cx.notify();
+    }
+
     /// Show the text as bullets (`true`) or in clear (`false`).
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
         if self.masked != masked {

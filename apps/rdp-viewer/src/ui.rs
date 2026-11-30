@@ -1653,6 +1653,7 @@ fn place_file() -> Option<std::path::PathBuf> {
 
 // ------------------------------------------------------------------ modal dialog
 
+#[derive(Default)]
 pub struct Modal {
     pub heading: String,
     pub lines: Vec<(String, u32)>,
@@ -1660,6 +1661,13 @@ pub struct Modal {
     pub accept: Option<String>,
     pub reject: String,
     pub reply: Option<std::sync::mpsc::Sender<bool>>,
+    /// Several answers instead of accept / reject (left to right). Picking one calls `pick`.
+    pub choices: Vec<String>,
+    /// Highlighted choice, also taken by Enter.
+    pub primary: usize,
+    /// Choice taken by Escape.
+    pub escape: usize,
+    pub pick: Option<Box<dyn FnOnce(usize)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1667,11 +1675,24 @@ pub enum ModalHit {
     None,
     Accept,
     Reject,
+    Choice(usize),
 }
 
 impl Modal {
     const PAD: i32 = 28;
     const HEAD: i32 = 52;
+    const CHOICE_W: i32 = 118;
+
+    /// Rectangles of the `choices` buttons, right-aligned on the button row.
+    fn choice_rects(&self, win_w: i32, win_h: i32, u: i32) -> Vec<(i32, i32, i32, i32)> {
+        let (x, y, w, h) = self.geometry(win_w, win_h, u);
+        let (bw, bh, gap) = (Self::CHOICE_W * u, 36 * u, 10 * u);
+        let n = self.choices.len() as i32;
+        let start = x + w - 20 * u - n * bw - (n - 1).max(0) * gap;
+        (0..n)
+            .map(|i| (start + i * (bw + gap), y + h - bh - 20 * u, bw, bh))
+            .collect()
+    }
 
     fn is_mono(line: &str) -> bool {
         line.starts_with("  ") && !line.trim().is_empty()
@@ -1701,8 +1722,10 @@ impl Modal {
             .chain(std::iter::once(text_width(&self.heading, 2 * u) + 60 * u))
             .max()
             .unwrap_or(0);
+        let buttons = self.choices.len() as i32 * (Self::CHOICE_W + 10) * u + 30 * u;
         let w = (widest + 2 * Self::PAD * u)
             .max(480 * u)
+            .max(buttons)
             .min((win_w - 20).max(1));
         let body: i32 = self.lines.iter().map(|(l, _)| Self::line_h(l)).sum();
         let h = (Self::PAD + Self::HEAD + body + 24 + 32 + 20) * u;
@@ -1731,6 +1754,13 @@ impl Modal {
             let (px, py) = (px as i32, py as i32);
             px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3
         };
+        if !self.choices.is_empty() {
+            return self
+                .choice_rects(win_w, win_h, u)
+                .into_iter()
+                .position(inside)
+                .map_or(ModalHit::None, ModalHit::Choice);
+        }
         let (a, r) = self.button_rects(win_w, win_h, u);
         if a.map(inside).unwrap_or(false) {
             ModalHit::Accept
@@ -1809,6 +1839,7 @@ impl Modal {
             ly += Self::line_h(line) * u;
         }
         let (a, r) = self.button_rects(c.w as i32, c.h as i32, u);
+        let rects = self.choice_rects(c.w as i32, c.h as i32, u);
         let mut button = |rect: (i32, i32, i32, i32), label: &str, primary: bool, hot: bool| {
             let bg = match (primary, danger, hot) {
                 (true, true, _) => {
@@ -1833,10 +1864,62 @@ impl Modal {
                 0x00_ff_ff_ff,
             );
         };
+        if !self.choices.is_empty() {
+            for (i, (rect, label)) in rects.into_iter().zip(&self.choices).enumerate() {
+                button(rect, label, i == self.primary, hover == ModalHit::Choice(i));
+            }
+            return;
+        }
         if let (Some(rect), Some(label)) = (a, self.accept.as_deref()) {
             button(rect, label, true, hover == ModalHit::Accept);
         }
         button(r, &self.reject, a.is_none(), hover == ModalHit::Reject);
+    }
+}
+
+/// Answers of the "already exists" question, in button order (see [`collision_modal`]).
+pub const COLLISION_CHOICES: [&str; 4] = ["Skip", "Keep newer", "Keep both", "Replace"];
+
+/// "Some items already exist" dialog for a Pull into `dir` (already shortened for display).
+/// The caller sets `pick`.
+pub fn collision_modal(dir: &str, names: &[String], total: usize) -> Modal {
+    const SHOWN: usize = 5;
+    let n = names.len();
+    let mut lines = vec![
+        (
+            match (n, total) {
+                (1, 1) => "The item you are pulling already exists in".to_string(),
+                (1, _) => format!("1 of the {total} items you are pulling already exists in"),
+                _ => format!("{n} of the {total} items you are pulling already exist in"),
+            },
+            FG,
+        ),
+        (format!("  {dir}"), ACCENT_HI),
+        (String::new(), FG),
+    ];
+    for name in names.iter().take(SHOWN) {
+        lines.push((format!("  {name}"), FG));
+    }
+    if n > SHOWN {
+        lines.push((format!("and {} more", n - SHOWN), DIM));
+    }
+    lines.push((String::new(), FG));
+    lines.push((
+        "Keep newer replaces only items changed more recently on the remote.".into(),
+        DIM,
+    ));
+    Modal {
+        heading: if n == 1 {
+            "This item already exists".into()
+        } else {
+            "These items already exist".into()
+        },
+        lines,
+        accent: ACCENT_HI,
+        choices: COLLISION_CHOICES.iter().map(|c| c.to_string()).collect(),
+        primary: 2,
+        escape: 0,
+        ..Default::default()
     }
 }
 
@@ -1985,8 +2068,16 @@ mod tests {
             1,
             false,
         );
-        let g = crate::chrome::panel_geom(w as i32, h as i32, top, list.len(), 1);
-        crate::chrome::draw_panel(&mut c, &g, &list, 0, crate::chrome::PanelHit::Send, 1);
+        let g = crate::chrome::panel_geom(w as i32, h as i32, top, list.len(), true, 1);
+        crate::chrome::draw_panel(
+            &mut c,
+            &g,
+            &list,
+            Some("~/Downloads"),
+            0,
+            crate::chrome::PanelHit::OpenFolder,
+            1,
+        );
         t.draw(&mut c, 1, BarHit::Clipboard);
         rgb_png(&buf, w, h, &format!("{dir}/preview-docked.png"));
 
@@ -2052,9 +2143,28 @@ mod tests {
             accept: Some("Trust and connect".into()),
             reject: "Cancel".into(),
             reply: None,
+            ..Default::default()
         };
         m.draw(&mut c, 1, ModalHit::None);
         rgb_png(&buf, w, h, &format!("{dir}/preview-modal.png"));
+
+        // 5. "already exists" question after a Pull
+        let mut buf = vec![desktop; w * h];
+        let mut c = Canvas {
+            buf: &mut buf,
+            w,
+            h,
+        };
+        let m = collision_modal(
+            "~/Downloads",
+            &[
+                "audit_export_nov2026.csv".into(),
+                "mlms_patch_v2.4.1.zip".into(),
+            ],
+            3,
+        );
+        m.draw(&mut c, 1, ModalHit::Choice(1));
+        rgb_png(&buf, w, h, &format!("{dir}/preview-collision.png"));
     }
 
     #[test]
@@ -2227,8 +2337,24 @@ mod tests {
             accept: Some("Yes".into()),
             reject: "No".into(),
             reply: None,
+            ..Default::default()
         };
         m.draw(&mut c, 3, ModalHit::None);
+    }
+
+    #[test]
+    fn collision_choices_hit() {
+        let m = collision_modal("~/Downloads", &["a.txt".into()], 1);
+        let rects = m.choice_rects(1000, 700, 1);
+        assert_eq!(rects.len(), COLLISION_CHOICES.len());
+        for (i, r) in rects.iter().enumerate() {
+            assert_eq!(
+                m.hit(1000, 700, 1, (r.0 + 5) as f64, (r.1 + 5) as f64),
+                ModalHit::Choice(i)
+            );
+        }
+        let (x, _, w, _) = m.geometry(1000, 700, 1);
+        assert!(rects[0].0 >= x && rects[3].0 + rects[3].2 <= x + w);
     }
 
     #[test]
@@ -2240,6 +2366,7 @@ mod tests {
             accept: Some("Trust".into()),
             reject: "Cancel".into(),
             reply: None,
+            ..Default::default()
         };
         let (a, r) = m.button_rects(1000, 700, 1);
         let a = a.unwrap();
@@ -2348,6 +2475,7 @@ mod preview {
                 accept: Some("Trust and connect".into()),
                 reject: "Cancel".into(),
                 reply: None,
+                ..Default::default()
             };
             m.draw(&mut c, 1, ModalHit::Accept);
         }

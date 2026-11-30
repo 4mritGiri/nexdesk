@@ -1,0 +1,19 @@
+# Quick connect: Ctrl+L, a refused address, then a recent entry opens the password prompt.
+wait-window
+key ctrl+l
+expect-change 1500
+settle
+shot 01-popover
+type nobody@
+key Return
+expect-change 1500
+settle
+shot 02-missing-host
+click 735 264
+expect-change 1500
+settle
+shot 03-password-not-saved
+key Escape
+expect-change 1500
+settle
+shot 04-closed

@@ -37,6 +37,8 @@ pub struct Spec {
     pub color_depth: u8,
     /// Highest frame rate drawn (0 = no limit).
     pub max_fps: u8,
+    /// Sharp text or smooth motion.
+    pub optimize: nexdesk_core::profiles::Optimize,
     /// SSH jump host `[user@]host[:port]` (empty = direct).
     pub ssh_tunnel: String,
     /// NetworkManager VPN (UUID) to bring up first (empty = none).
@@ -95,6 +97,7 @@ impl Spec {
         put("profile", &self.profile);
         put("color_depth", &self.color_depth.to_string());
         put("max_fps", &self.max_fps.to_string());
+        put("optimize", self.optimize.cli());
         put("ssh_tunnel", &self.ssh_tunnel);
         put("vpn", &self.vpn);
         put("vpn_down_after", b(self.vpn_down_after));
@@ -146,9 +149,11 @@ impl Spec {
                     color_depth: get("color_depth")
                         .parse()
                         .ok()
-                        .filter(|d| nexdesk_core::profiles::COLOR_DEPTHS.contains(d))
+                        .and_then(nexdesk_core::profiles::normalize_depth)
                         .unwrap_or(0),
                     max_fps: get("max_fps").parse().unwrap_or(0),
+                    optimize: nexdesk_core::profiles::Optimize::parse(&get("optimize"))
+                        .unwrap_or_default(),
                     ssh_tunnel: Some(get("ssh_tunnel"))
                         .filter(|t| nexdesk_core::sshtunnel::parse(t).is_ok())
                         .unwrap_or_default(),
@@ -418,6 +423,7 @@ mod tests {
             zero_trust: true,
             color_depth: 16,
             max_fps: 30,
+            optimize: nexdesk_core::profiles::Optimize::Text,
             ssh_tunnel: "gw".into(),
             vpn: String::new(),
             vpn_down_after: false,
@@ -433,6 +439,7 @@ mod tests {
         assert!(back.dynamic_resize && !back.fullscreen);
         assert!(back.require_nla && back.zero_trust);
         assert_eq!((back.color_depth, back.max_fps), (16, 30));
+        assert_eq!(back.optimize, nexdesk_core::profiles::Optimize::Text);
         assert_eq!(back.ssh_tunnel, "gw");
         // a jump host that could be read as an ssh option is dropped
         let bad = text.replace("ssh_tunnel=gw", "ssh_tunnel=-oProxyCommand=sh");

@@ -124,6 +124,8 @@ pub enum PanelHit {
     Pull,
     Clear,
     Close,
+    /// "Open folder" in the footer: the folder the last Pull saved into.
+    OpenFolder,
 }
 
 pub struct PanelGeom {
@@ -134,7 +136,12 @@ pub struct PanelGeom {
     pub close: Rect,
     /// Scrollable list area.
     pub list: Rect,
+    /// Footer strip and its "Open folder" button, after a Pull saved somewhere.
+    pub foot: Option<(Rect, Rect)>,
 }
+
+const FOOT_H: i32 = 38;
+const OPEN_LABEL: &str = "Open folder";
 
 const HEAD_H: i32 = 46;
 const ROW_H: i32 = 76;
@@ -149,10 +156,12 @@ pub fn content_h(n: usize, u: i32) -> i32 {
     }
 }
 
-pub fn panel_geom(win_w: i32, win_h: i32, top: i32, n: usize, u: i32) -> PanelGeom {
+/// `footer`: show the "Open folder" strip at the bottom.
+pub fn panel_geom(win_w: i32, win_h: i32, top: i32, n: usize, footer: bool, u: i32) -> PanelGeom {
     let w = (360 * u).min(win_w - 32 * u);
+    let foot_h = if footer { FOOT_H * u } else { 0 };
     let max_h = (win_h - top - 40 * u).clamp(140 * u, 420 * u);
-    let h = (HEAD_H * u + content_h(n, u) + 12 * u).min(max_h);
+    let h = (HEAD_H * u + content_h(n, u) + 12 * u + foot_h).min(max_h);
     let panel = Rect {
         x: win_w - w - 16 * u,
         y: win_h - h - 16 * u,
@@ -182,8 +191,24 @@ pub fn panel_geom(win_w: i32, win_h: i32, top: i32, n: usize, u: i32) -> PanelGe
         x: panel.x + 10 * u,
         y: panel.y + HEAD_H * u + 6 * u,
         w: w - 20 * u,
-        h: h - HEAD_H * u - 12 * u,
+        h: h - HEAD_H * u - 12 * u - foot_h,
     };
+    let foot = footer.then(|| {
+        let strip = Rect {
+            x: panel.x,
+            y: panel.y + h - foot_h,
+            w,
+            h: foot_h,
+        };
+        let bw = width_px(OPEN_LABEL, 11.0 * u as f32, true) + 34 * u;
+        let open = Rect {
+            x: panel.x + w - bw - 12 * u,
+            y: strip.y + foot_h / 2 - 12 * u,
+            w: bw,
+            h: 24 * u,
+        };
+        (strip, open)
+    });
     PanelGeom {
         panel,
         send,
@@ -191,12 +216,18 @@ pub fn panel_geom(win_w: i32, win_h: i32, top: i32, n: usize, u: i32) -> PanelGe
         clear,
         close,
         list,
+        foot,
     }
 }
 
 pub fn panel_hit(g: &PanelGeom, px: f64, py: f64) -> PanelHit {
     if !g.panel.contains(px, py) {
         return PanelHit::None;
+    }
+    if let Some((_, open)) = g.foot {
+        if open.contains(px, py) {
+            return PanelHit::OpenFolder;
+        }
     }
     for (r, h) in [
         (g.close, PanelHit::Close),
@@ -225,10 +256,12 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// `saved`: the folder the last Pull saved into, shown in the footer.
 pub fn draw_panel(
     c: &mut Canvas,
     g: &PanelGeom,
     list: &[Transfer],
+    saved: Option<&str>,
     scroll: i32,
     hover: PanelHit,
     u: i32,
@@ -289,6 +322,32 @@ pub fn draw_panel(
         if close_hot { FG } else { DIM },
     );
     c.rect(p.x + u, p.y + HEAD_H * u, p.w - 2 * u, u.max(1), EDGE);
+    if let (Some((strip, open)), Some(dir)) = (g.foot, saved) {
+        c.rect(p.x + u, strip.y, p.w - 2 * u, u.max(1), EDGE);
+        let my = strip.y + strip.h / 2;
+        icons::draw(c, Icon::Download, p.x + 22 * u, my, 13.0 * uf, OK);
+        let room = open.x - 10 * u - (p.x + 36 * u);
+        let label = fit_px(&format!("Saved to {dir}"), room, 11.0 * uf, false);
+        c.text_px(p.x + 36 * u, my, &label, 11.0 * uf, DIM, false);
+        let hot = hover == PanelHit::OpenFolder;
+        c.rrect(
+            open.x,
+            open.y,
+            open.w,
+            open.h,
+            6 * u,
+            if hot { BAR_HOVER } else { RAISED },
+        );
+        icons::draw(c, Icon::Files, open.x + 14 * u, my, 12.0 * uf, ACCENT_HI);
+        c.text_px(
+            open.x + 26 * u,
+            my,
+            OPEN_LABEL,
+            11.0 * uf,
+            if hot { FG } else { DIM },
+            true,
+        );
+    }
 
     // list (clipped to its area by drawing into a sub-canvas)
     let l = g.list;
@@ -493,7 +552,19 @@ mod tests {
 
     #[test]
     fn panel_and_card_geometry() {
-        let g = panel_geom(1280, 720, 40, 3, 1);
+        let g = panel_geom(1280, 720, 40, 3, false, 1);
+        assert!(g.foot.is_none());
+        let f = panel_geom(1280, 720, 40, 3, true, 1);
+        let (strip, open) = f.foot.unwrap();
+        assert!(f.list.y + f.list.h <= strip.y && strip.y + strip.h <= f.panel.y + f.panel.h);
+        assert_eq!(
+            panel_hit(
+                &f,
+                f64::from(open.x + open.w / 2),
+                f64::from(open.y + open.h / 2)
+            ),
+            PanelHit::OpenFolder
+        );
         assert!(g.panel.x + g.panel.w <= 1280 && g.panel.y + g.panel.h <= 720);
         let mid = |r: Rect| (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
         assert_eq!(
@@ -505,7 +576,7 @@ mod tests {
         assert_eq!(panel_hit(&g, mid(g.list).0, mid(g.list).1), PanelHit::Body);
         assert_eq!(panel_hit(&g, 2.0, 2.0), PanelHit::None);
         // many rows: the panel stops growing and the list scrolls
-        let big = panel_geom(1280, 720, 40, 40, 1);
+        let big = panel_geom(1280, 720, 40, 40, false, 1);
         assert!(big.panel.h <= 420 && content_h(40, 1) > big.list.h);
         let (card, close) = security_geom(1280, 40, 1);
         assert!(card.x + card.w <= 1280 && card.y >= 40);

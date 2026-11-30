@@ -1093,6 +1093,10 @@ impl DownloadCtx {
                 pos += take as u64;
                 self.transfers.progress(tid, pos);
             }
+            // Keep the remote file's time, so "Keep newer" can compare it with a local copy.
+            if let Some(t) = d.last_write_time.and_then(from_filetime) {
+                let _ = out.set_modified(t);
+            }
             self.transfers.finish(tid, Ok(()));
             entries.push(entry);
         }
@@ -1100,9 +1104,23 @@ impl DownloadCtx {
     }
 }
 
-/// Copy downloaded remote files (staging paths) into `dir` on a worker thread, never
-/// overwriting: an existing name gets " (1)", " (2)", ... before its extension.
+/// Windows FILETIME (100 ns since 1601) to a system time.
+fn from_filetime(ft: u64) -> Option<std::time::SystemTime> {
+    let unix_100ns = ft.checked_sub(11_644_473_600 * 10_000_000)?;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(
+        unix_100ns.checked_mul(100)?,
+    ))
+}
+
+/// How long a Pull waits for the user to answer the "already exists" question before it
+/// keeps both copies (nothing is lost either way).
+const COLLISION_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Copy downloaded remote files (staging paths) into `dir` on a worker thread. When names
+/// already exist there the user is asked once (Replace / Keep both / Skip / Keep newer);
+/// without an answer both copies are kept (" (1)", " (2)", ... before the extension).
 fn spawn_save(paths: Vec<PathBuf>, dir: PathBuf, transfers: crate::progress::Transfers) {
+    use crate::progress::OnCollision;
     std::thread::Builder::new()
         .name("nexdesk-clip-save".into())
         .spawn(move || {
@@ -1110,21 +1128,110 @@ fn spawn_save(paths: Vec<PathBuf>, dir: PathBuf, transfers: crate::progress::Tra
                 transfers.notify(format!("Cannot create {}: {e}", dir.display()));
                 return;
             }
-            let mut saved = 0usize;
+            let clashes: Vec<String> = paths
+                .iter()
+                .filter_map(|p| p.file_name())
+                .filter(|n| std::fs::symlink_metadata(dir.join(n)).is_ok())
+                .map(|n| n.to_string_lossy().into_owned())
+                .collect();
+            let policy = if clashes.is_empty() {
+                OnCollision::KeepBoth
+            } else {
+                transfers
+                    .ask_collision(dir.clone(), clashes, paths.len())
+                    .recv_timeout(COLLISION_WAIT)
+                    .unwrap_or(OnCollision::KeepBoth)
+            };
+            let (mut saved, mut skipped) = (0usize, 0usize);
             for p in &paths {
                 let Some(name) = p.file_name() else { continue };
-                let target = unique_target(&dir, &name.to_string_lossy());
-                match copy_tree(p, &target) {
-                    Ok(()) => saved += 1,
+                let name_s = name.to_string_lossy();
+                match save_one(p, &dir, &name_s, policy) {
+                    Ok(true) => saved += 1,
+                    Ok(false) => skipped += 1,
                     Err(e) => {
-                        transfers.notify(format!("Could not save {}: {e}", name.to_string_lossy()));
+                        transfers.notify(format!("Could not save {name_s}: {e}"));
                         return;
                     }
                 }
             }
-            transfers.notify(format!("Saved {saved} item(s) to {}", dir.display()));
+            transfers.saved_to(dir.clone());
+            let shown = home_short(&dir);
+            transfers.notify(if skipped == 0 {
+                format!("Saved {saved} item(s) to {shown}")
+            } else {
+                format!("Saved {saved} item(s) to {shown}, skipped {skipped} that already existed")
+            });
         })
         .ok();
+}
+
+/// `/home/me/Downloads` -> `~/Downloads` for messages.
+fn home_short(p: &std::path::Path) -> String {
+    match std::env::var_os("HOME").map(PathBuf::from) {
+        Some(h) => match p.strip_prefix(&h) {
+            Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => p.display().to_string(),
+        },
+        None => p.display().to_string(),
+    }
+}
+
+/// Save one downloaded item as `dir/name` following `policy`. `Ok(false)` when skipped.
+fn save_one(
+    from: &std::path::Path,
+    dir: &std::path::Path,
+    name: &str,
+    policy: crate::progress::OnCollision,
+) -> std::io::Result<bool> {
+    use crate::progress::OnCollision;
+    let target = dir.join(name);
+    let existing = std::fs::symlink_metadata(&target).ok();
+    let Some(old) = existing else {
+        copy_tree(from, &target)?;
+        return Ok(true);
+    };
+    let replace = match policy {
+        OnCollision::KeepBoth => {
+            copy_tree(from, &unique_target(dir, name))?;
+            return Ok(true);
+        }
+        OnCollision::Skip => false,
+        OnCollision::Replace => true,
+        OnCollision::KeepNewer => {
+            let new_t = std::fs::metadata(from).and_then(|m| m.modified()).ok();
+            match (new_t, old.modified().ok()) {
+                (Some(n), Some(o)) => n > o,
+                _ => false, // cannot tell: keep what is there
+            }
+        }
+    };
+    if !replace {
+        return Ok(false);
+    }
+    // Copy next to the target first, so a failed copy never costs the existing file.
+    let tmp = dir.join(format!(".{name}.nexdesk-part"));
+    let _ = remove_any(&tmp);
+    if let Err(e) = copy_tree(from, &tmp) {
+        let _ = remove_any(&tmp);
+        return Err(e);
+    }
+    if old.is_dir() {
+        std::fs::remove_dir_all(&target)?; // symlink_metadata: a link to a dir is not is_dir
+    } else if std::fs::symlink_metadata(&tmp)?.is_dir() {
+        std::fs::remove_file(&target)?; // a folder cannot be renamed over a file
+    }
+    std::fs::rename(&tmp, &target)?;
+    Ok(true)
+}
+
+fn remove_any(p: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
+        Ok(_) => std::fs::remove_file(p),
+        Err(_) => Ok(()),
+    }
 }
 
 fn unique_target(dir: &std::path::Path, name: &str) -> PathBuf {
@@ -1153,8 +1260,81 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
         }
         Ok(())
     } else if meta.is_file() {
-        std::fs::copy(from, to).map(|_| ())
+        std::fs::copy(from, to)?;
+        // std::fs::copy keeps permissions but not the time; "Keep newer" needs it.
+        if let Ok(t) = meta.modified() {
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(to) {
+                let _ = f.set_modified(t);
+            }
+        }
+        Ok(())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use crate::progress::OnCollision;
+    use std::time::{Duration, SystemTime};
+
+    fn dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nexdesk-save-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::create_dir_all(d.join("dst")).unwrap();
+        d
+    }
+
+    fn write(p: &std::path::Path, text: &str, age_s: u64) {
+        std::fs::write(p, text).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(age_s))
+            .unwrap();
+    }
+
+    fn read(p: std::path::PathBuf) -> String {
+        std::fs::read_to_string(p).unwrap()
+    }
+
+    #[test]
+    fn collision_policies() {
+        let d = dir("policies");
+        let (src, dst) = (d.join("src/a.txt"), d.join("dst"));
+        write(&src, "remote", 10);
+
+        write(&dst.join("a.txt"), "local", 0);
+        assert!(!save_one(&src, &dst, "a.txt", OnCollision::Skip).unwrap());
+        assert!(!save_one(&src, &dst, "a.txt", OnCollision::KeepNewer).unwrap());
+        assert_eq!(read(dst.join("a.txt")), "local");
+
+        assert!(save_one(&src, &dst, "a.txt", OnCollision::KeepBoth).unwrap());
+        assert_eq!(read(dst.join("a (1).txt")), "remote");
+        assert_eq!(read(dst.join("a.txt")), "local");
+
+        write(&dst.join("a.txt"), "old local", 100);
+        assert!(save_one(&src, &dst, "a.txt", OnCollision::KeepNewer).unwrap());
+        assert_eq!(read(dst.join("a.txt")), "remote");
+
+        write(&dst.join("a.txt"), "local", 0);
+        assert!(save_one(&src, &dst, "a.txt", OnCollision::Replace).unwrap());
+        assert_eq!(read(dst.join("a.txt")), "remote");
+        assert!(!dst.join(".a.txt.nexdesk-part").exists());
+
+        // a folder replacing a file of the same name
+        std::fs::create_dir_all(d.join("src/f")).unwrap();
+        write(&d.join("src/f/in.txt"), "x", 0);
+        write(&dst.join("f"), "file", 0);
+        assert!(save_one(&d.join("src/f"), &dst, "f", OnCollision::Replace).unwrap());
+        assert_eq!(read(dst.join("f/in.txt")), "x");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn filetime_round_trip() {
+        let t = from_filetime(116_444_736_000_000_000 + 10_000_000).unwrap();
+        assert_eq!(t, std::time::UNIX_EPOCH + Duration::from_secs(1));
+        assert!(from_filetime(5).is_none());
     }
 }

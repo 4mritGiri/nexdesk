@@ -73,7 +73,61 @@ impl Speed {
 }
 
 /// Colour depths offered in the editor (bits per pixel).
-pub const COLOR_DEPTHS: [u8; 3] = [16, 24, 32];
+/// Colour depths the session engine supports (IronRDP: 16 or 32 bit).
+pub const COLOR_DEPTHS: [u8; 2] = [16, 32];
+
+/// A colour depth from a file or an older profile, mapped to one the engine supports
+/// (15 -> 16, 24 -> 32); `None` for anything else.
+pub fn normalize_depth(v: i64) -> Option<u8> {
+    match v {
+        15 | 16 => Some(16),
+        24 | 32 => Some(32),
+        _ => None,
+    }
+}
+/// What the picture is tuned for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Optimize {
+    /// Whatever the quality preset does.
+    #[default]
+    Auto,
+    /// Pixel-exact text: no lossy codec, no lossy compression, full colour, font smoothing.
+    /// Uses more bandwidth; best for code, documents and spreadsheets.
+    Text,
+    /// Smooth video and scrolling: RemoteFX with lossy compression, no font smoothing
+    /// (ClearType edges are expensive to send).
+    Motion,
+}
+
+impl Optimize {
+    pub const ALL: [Optimize; 3] = [Optimize::Auto, Optimize::Text, Optimize::Motion];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Optimize::Auto => "Automatic",
+            Optimize::Text => "Sharp text",
+            Optimize::Motion => "Smooth motion",
+        }
+    }
+
+    pub fn cli(self) -> &'static str {
+        match self {
+            Optimize::Auto => "auto",
+            Optimize::Text => "text",
+            Optimize::Motion => "motion",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => Some(Optimize::Auto),
+            "text" | "sharp" => Some(Optimize::Text),
+            "motion" | "media" | "video" => Some(Optimize::Motion),
+            _ => None,
+        }
+    }
+}
+
 /// Frame-rate limits offered in the editor.
 pub const FPS_CAPS: [u8; 3] = [15, 30, 60];
 
@@ -102,8 +156,10 @@ pub struct Profile {
     pub zero_trust: bool,
     /// Starred in the connection list.
     pub favorite: bool,
-    /// Colour depth in bits per pixel (16, 24 or 32); 0 = chosen by the quality preset.
+    /// Colour depth in bits per pixel (16 or 32); 0 = chosen by the quality preset.
     pub color_depth: u8,
+    /// Sharp text or smooth motion.
+    pub optimize: Optimize,
     /// Highest frame rate the session window draws (0 = no limit).
     pub max_fps: u8,
     /// SSH jump host `[user@]host[:port]`; empty = connect directly.
@@ -142,6 +198,7 @@ impl Default for Profile {
             zero_trust: false,
             favorite: false,
             color_depth: 0,
+            optimize: Optimize::Auto,
             max_fps: 0,
             ssh_tunnel: String::new(),
             vpn: String::new(),
@@ -156,8 +213,7 @@ impl Profile {
         let (width, height) = f.desktop_size().unwrap_or((1920, 1080));
         let depth = f
             .get_int("session bpp")
-            .and_then(|v| u8::try_from(v).ok())
-            .filter(|v| COLOR_DEPTHS.contains(v))
+            .and_then(normalize_depth)
             .unwrap_or(0);
         Self {
             name: name.to_string(),
@@ -183,6 +239,11 @@ impl Profile {
             zero_trust: f.get_int("nexdesk zero trust") == Some(1),
             favorite: f.get_int("nexdesk favorite") == Some(1),
             color_depth: depth,
+            // only changes how the picture is encoded, so any file may set it
+            optimize: f
+                .get_str("nexdesk optimize")
+                .and_then(Optimize::parse)
+                .unwrap_or_default(),
             max_fps: f
                 .get_int("nexdesk max fps")
                 .and_then(|v| u8::try_from(v).ok())
@@ -253,6 +314,9 @@ impl Profile {
         }
         if self.max_fps != 0 {
             s.push_str(&format!("nexdesk max fps:i:{}\r\n", self.max_fps));
+        }
+        if self.optimize != Optimize::Auto {
+            s.push_str(&format!("nexdesk optimize:s:{}\r\n", self.optimize.cli()));
         }
         if crate::vpn::valid_uuid(&self.vpn) {
             s.push_str(&format!("nexdesk vpn:s:{}\r\n", self.vpn));
@@ -411,8 +475,9 @@ mod tests {
             require_nla: true,
             zero_trust: true,
             favorite: true,
-            color_depth: 24,
+            color_depth: 32,
             max_fps: 30,
+            optimize: Optimize::Text,
             ssh_tunnel: "ops@bastion.corp:2222".into(),
             vpn: "cdadd5f1-9bc1-3762-98d0-691916c55880".into(),
             vpn_down_after: true,
@@ -428,7 +493,13 @@ mod tests {
         assert!(imported.pre_command.is_empty() && imported.post_command.is_empty());
         // a jump host is only read from NexDesk's own store; display settings always are
         assert!(imported.ssh_tunnel.is_empty() && imported.vpn.is_empty());
-        assert_eq!((imported.color_depth, imported.max_fps), (24, 30));
+        assert_eq!((imported.color_depth, imported.max_fps), (32, 30));
+        assert_eq!(imported.optimize, Optimize::Text);
+        // mstsc writes 24; the engine only does 16 and 32
+        let f = RdpFile::parse("full address:s:h\r\nsession bpp:i:24\r\n");
+        assert_eq!(Profile::from_rdp("x", &f).color_depth, 32);
+        let f = RdpFile::parse("full address:s:h\r\nsession bpp:i:15\r\n");
+        assert_eq!(Profile::from_rdp("x", &f).color_depth, 16);
         let own = Profile::from_rdp_trusted("x", &RdpFile::parse(&text));
         assert_eq!(own.ssh_tunnel, "ops@bastion.corp:2222");
         assert_eq!(own.vpn, "cdadd5f1-9bc1-3762-98d0-691916c55880");

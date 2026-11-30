@@ -104,6 +104,7 @@ pub struct HeaderState {
     pub searchable: bool,
     pub menu_open: bool,
     pub sort_open: bool,
+    pub quick_open: bool,
     /// This screen has a list the header sort button can order.
     pub sortable: bool,
     /// The user picked an order for this screen's list.
@@ -322,6 +323,14 @@ pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -
                 )),
         )
         .child(hbtn(
+            "h-quick",
+            "zap",
+            true,
+            h.quick_open,
+            cx,
+            |this, window, cx| this.toggle_quick(window, cx),
+        ))
+        .child(hbtn(
             "h-sort",
             "sort",
             h.sortable,
@@ -330,6 +339,7 @@ pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -
             |this, _w, cx| {
                 this.sort_menu_open = !this.sort_menu_open;
                 this.menu_open = false;
+                this.quick_open = false;
                 cx.notify();
             },
         ))
@@ -341,6 +351,8 @@ pub fn header_view(h: HeaderState, client: bool, cx: &mut Context<NexDeskApp>) -
             cx,
             |this, _w, cx| {
                 this.menu_open = !this.menu_open;
+                this.sort_menu_open = false;
+                this.quick_open = false;
                 cx.notify();
             },
         ))

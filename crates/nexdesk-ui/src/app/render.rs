@@ -206,6 +206,7 @@ impl Render for NexDeskApp {
             searchable: self.nav.screen.searchable(),
             menu_open: self.menu_open,
             sort_open: self.sort_menu_open,
+            quick_open: self.quick_open,
             sortable: sort_spec(self.nav.screen).is_some(),
             sorted: sort_spec(self.nav.screen)
                 .is_some_and(|s| self.tables.sort(s.table, None).is_some()),
@@ -284,19 +285,29 @@ impl Render for NexDeskApp {
         if let Some(ed) = self.editor.as_ref() {
             main = main.child(editor_dialog(ed, &self.books, cx));
         } else if self.password_dialog {
+            let quick = self.quick_profile.as_ref().map(|p| p.name.clone());
             main = main.child(password_dialog(
-                self.selected_profile
-                    .and_then(|i| self.state.profiles.get(i))
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| "Connection".into()),
+                quick.clone().unwrap_or_else(|| {
+                    self.selected_profile
+                        .and_then(|i| self.state.profiles.get(i))
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| "Connection".into())
+                }),
                 self.password_input.clone(),
                 self.password_error.clone(),
-                if self.pw_ready() {
+                if self.pw_ready() && quick.is_none() {
                     Some(self.save_pw)
                 } else {
                     None
                 },
-                self.pw_dialog_texts(),
+                if quick.is_some() {
+                    (
+                        "",
+                        "Quick connect: the password is not saved. Use \"Save as connection\" to keep it.",
+                    )
+                } else {
+                    self.pw_dialog_texts()
+                },
                 cx,
             ));
         }
@@ -310,6 +321,14 @@ impl Render for NexDeskApp {
         }
         if self.menu_open {
             main = main.child(menu_popover(cx));
+        }
+        if self.quick_open {
+            main = main.child(quick_popover(
+                self.quick_input.clone(),
+                self.quick_error.clone(),
+                self.prefs.quick_recent.clone(),
+                cx,
+            ));
         }
         if self.sort_menu_open {
             if let Some(spec) = sort_spec(self.nav.screen) {
@@ -428,6 +447,7 @@ impl Render for NexDeskApp {
                 ],
                 self.vault_error.clone(),
                 self.vault_new_key.clone(),
+                self.vault_verify,
                 self.vault_reveal,
                 cx,
             ));
@@ -458,6 +478,9 @@ impl Render for NexDeskApp {
                 this.open_editor_new(window, cx)
             }))
             .on_action(cx.listener(|this, _: &AppImport, _window, cx| this.import_rdp_dialog(cx)))
+            .on_action(
+                cx.listener(|this, _: &AppQuickConnect, window, cx| this.toggle_quick(window, cx)),
+            )
             // Solid layer under everything, so nothing from the desktop shows through the window.
             .child(
                 div()
@@ -622,6 +645,7 @@ fn header_popover(
         .on_click(cx.listener(|this, _e, _w, cx| {
             this.menu_open = false;
             this.sort_menu_open = false;
+            this.quick_open = false;
             cx.notify();
         }));
     let card = div()
@@ -726,6 +750,146 @@ pub(super) fn menu_popover(cx: &mut Context<NexDeskApp>) -> impl IntoElement {
             |this, _w, _cx| this.info_dialog = Some(InfoDialog::About),
         )),
     )
+}
+
+/// Header ⚡ button: connect to `user@host[:port]` without saving a connection first.
+pub(super) fn quick_popover(
+    input: Entity<TextInput>,
+    error: Option<String>,
+    recent: Vec<String>,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    let (backdrop, card) = header_popover("quick-backdrop", 108., 360., cx);
+    let handle = input.read(cx).focus_handle.clone();
+    let section = |t: &'static str| {
+        div()
+            .px(px(10.))
+            .pt(px(6.))
+            .pb(px(6.))
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(dim())
+            .child(t)
+    };
+    let mut card = card
+        // clicks inside must not reach the backdrop, which closes the popover
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(section("QUICK CONNECT"))
+        .child(
+            div()
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(36.))
+                        .px_3()
+                        .rounded(px(9.))
+                        .bg(input_bg())
+                        .border_1()
+                        .border_color(if error.is_some() { danger() } else { accent() })
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .font_family("Monospace")
+                        .text_size(px(13.))
+                        .cursor(gpui::CursorStyle::IBeam)
+                        .on_mouse_down(MouseButton::Left, move |_e, window, cx| {
+                            window.focus(&handle, cx);
+                        })
+                        .child(ico("zap", 14., accent()))
+                        .child(div().flex_1().min_w_0().child(input)),
+                )
+                .child(
+                    Button::new("quick-go", "Connect")
+                        .primary()
+                        .height(36.)
+                        .on_click(cx.listener(|this, _e, w, cx| this.quick_connect(w, cx))),
+                ),
+        )
+        .child(
+            div()
+                .px(px(10.))
+                .pt(px(6.))
+                .text_size(px(11.5))
+                .text_color(if error.is_some() { danger() } else { dim() })
+                .child(error.unwrap_or_else(|| {
+                    "user@host or DOMAIN\\user@host:port · Enter connects · nothing is saved"
+                        .to_string()
+                })),
+        )
+        .child(
+            div().px(px(6.)).pt(px(8.)).pb(px(2.)).child(
+                div()
+                    .id("quick-save")
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(12.5))
+                    .text_color(muted())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(row_hover()).text_color(text()))
+                    .on_click(cx.listener(|this, _e, w, cx| this.quick_save(w, cx)))
+                    .child(ico("plus-circle", 14., icon()))
+                    .child("Save as connection…"),
+            ),
+        );
+    if !recent.is_empty() {
+        card = card
+            .child(div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(border()))
+            .child(section("RECENT"));
+        for (i, r) in recent.into_iter().enumerate() {
+            let (go, rm) = (r.clone(), r.clone());
+            card = card.child(
+                div()
+                    .id(SharedString::from(format!("quick-recent-{i}")))
+                    .h(px(32.))
+                    .px(px(10.))
+                    .mx(px(0.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(row_hover()))
+                    .on_click(cx.listener(move |this, _e, w, cx| this.quick_connect_to(&go, w, cx)))
+                    .child(ico("monitor", 14., icon()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family("Monospace")
+                            .text_size(px(12.5))
+                            .text_color(text())
+                            .child(r),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("quick-forget-{i}")))
+                            .size(px(22.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(hover()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _e, _w, cx| {
+                                cx.stop_propagation();
+                                this.forget_quick(&rm, cx)
+                            }))
+                            .child(ico("close", 11., dim())),
+                    ),
+            );
+        }
+    }
+    backdrop.child(card)
 }
 
 /// Header sort button: how the current screen's list is ordered.

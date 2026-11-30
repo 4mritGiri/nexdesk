@@ -22,6 +22,7 @@ pub(super) fn shortcut_sections() -> Vec<(&'static str, Vec<(&'static str, &'sta
                 ("Tab / Shift+Tab", "Move between fields"),
                 ("Ctrl+K", "Command palette (search connections and actions)"),
                 ("Ctrl+N", "New connection"),
+                ("Ctrl+L", "Quick connect (user@host, not saved)"),
                 ("Ctrl+I", "Import .rdp files"),
             ],
         ),
@@ -336,7 +337,6 @@ pub(super) fn editor_dialog(
     let depth_label = |d: u8| match d {
         0 => "By quality preset".to_string(),
         16 => "16-bit (fastest)".to_string(),
-        24 => "24-bit".to_string(),
         _ => "32-bit (best)".to_string(),
     };
     let depth_options: Vec<gpui::AnyElement> = std::iter::once(0u8)
@@ -348,6 +348,19 @@ pub(super) fn editor_dialog(
                 ed.color_depth == d,
                 Box::new(cx.listener(move |this, _e, _w, cx| {
                     this.set_editor_number("depth", d, cx);
+                })),
+            )
+        })
+        .collect();
+    let opt_options: Vec<gpui::AnyElement> = nexdesk_core::profiles::Optimize::ALL
+        .into_iter()
+        .map(|o| {
+            form_select_option(
+                format!("opt-{}", o.cli()),
+                o.label(),
+                ed.optimize == o,
+                Box::new(cx.listener(move |this, _e, _w, cx| {
+                    this.set_editor_optimize(o, cx);
                 })),
             )
         })
@@ -627,6 +640,21 @@ pub(super) fn editor_dialog(
                     )
                     .child(
                         form_row()
+                            .child(form_icon_select(
+                                "ed-optimize",
+                                "monitor",
+                                accent_hover(),
+                                "Picture",
+                                "Sharp text sends every pixel exactly (best for code, documents \
+                                 and spreadsheets, uses more bandwidth). Smooth motion uses a \
+                                 lossy codec for video and fast scrolling.",
+                                ed.optimize.label(),
+                                ed.open_dropdown == Some("optimize"),
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_dropdown("optimize", cx);
+                                })),
+                                opt_options,
+                            ))
                             .child(form_icon_select(
                                 "ed-depth",
                                 "palette",

@@ -1,0 +1,36 @@
+# File and alarm logs, the console prompt, and the header sort on Devices.
+wait-window
+click 96 488
+expect-change 2000
+settle
+shot 01-file-log
+click 103 530
+expect-change 2000
+settle
+shot 02-alarms
+# dismiss the newest alarm
+click 1045 163
+expect-change 1500
+settle
+shot 03-alarm-dismissed
+click 110 572
+expect-change 2000
+settle
+click 700 576
+type status
+key Return
+expect-change 2000
+settle
+shot 04-console-status
+click 78 153
+expect-change 2000
+settle
+click 1040 26
+expect-change 1500
+settle
+shot 05-devices-sort
+# Latency, then the same again flips the order
+click 896 172
+expect-change 1500
+settle
+shot 06-sorted-by-latency

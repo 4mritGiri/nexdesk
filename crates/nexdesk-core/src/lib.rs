@@ -11,6 +11,7 @@ pub mod live;
 pub mod logs;
 pub mod paths;
 pub mod profiles;
+pub mod quick;
 pub mod rdpfile;
 pub mod scale;
 pub mod screenlock;

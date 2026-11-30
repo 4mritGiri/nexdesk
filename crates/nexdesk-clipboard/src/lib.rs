@@ -28,7 +28,7 @@ use ironrdp_cliprdr::pdu::{
 use crate::engine::{EngineHandle, EngineMsg};
 use crate::transport::{Transport, TransportEvent};
 pub use history::{History, HistoryItem};
-pub use progress::{Transfer, TransferState, Transfers};
+pub use progress::{CollisionAsk, OnCollision, Transfer, TransferState, Transfers};
 
 /// Where clipboard messages for the RDP session go (typically `RdpInputEvent::Clipboard`).
 pub type Sink = Arc<dyn Fn(ClipboardMessage) + Send + Sync>;

@@ -1,0 +1,17 @@
+[package]
+name = "nexdesk-test-rdp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Tiny scripted RDP server for NexDesk's end-to-end tests: test pattern, moving square, input log. Never for real use."
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+bytes = "1"
+ironrdp-cliprdr = "0.7"
+ironrdp-core = "0.2"
+# no QOI: it is IronRDP-only (real Windows servers never send it) and the viewer does not decode it
+ironrdp-server = { version = "0.13", default-features = false, features = ["helper"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

@@ -351,6 +351,9 @@ impl SessionManager {
         if profile.max_fps != 0 {
             cmd.arg("--max-fps").arg(profile.max_fps.to_string());
         }
+        if profile.optimize != nexdesk_core::profiles::Optimize::Auto {
+            cmd.arg("--optimize").arg(profile.optimize.cli());
+        }
         if !profile.ssh_tunnel.trim().is_empty() {
             cmd.arg("--ssh-tunnel").arg(profile.ssh_tunnel.trim());
         }

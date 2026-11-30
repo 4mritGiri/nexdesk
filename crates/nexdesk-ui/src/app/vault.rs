@@ -25,6 +25,28 @@ impl NexDeskApp {
         self.set_vault_reveal(false, cx);
         self.vault_error = None;
         self.vault_dialog = Some(kind);
+        let verify = kind == VaultDlg::VerifyRecoveryKey;
+        let placeholders = if verify {
+            ["XXXX"; 3]
+        } else {
+            [
+                "Master password",
+                "Repeat master password",
+                "XXXX-XXXX-XXXX-...",
+            ]
+        };
+        for (i, ph) in [&self.vault_pw1, &self.vault_pw2, &self.vault_rec]
+            .into_iter()
+            .zip(placeholders)
+        {
+            // the groups are not secret from the person who just saw the whole key
+            i.update(cx, |i, cx| {
+                i.set_placeholder(ph, cx);
+                if verify {
+                    i.set_masked(false, cx);
+                }
+            });
+        }
         let first = match kind {
             VaultDlg::UseRecovery => self.vault_rec.read(cx).focus_handle.clone(),
             _ => self.vault_pw1.read(cx).focus_handle.clone(),
@@ -136,7 +158,51 @@ impl NexDeskApp {
                     None => self.close_vault_dialog(cx),
                 }
             }
-            VaultDlg::ShowRecoveryKey => self.close_vault_dialog(cx),
+            VaultDlg::ShowRecoveryKey => {
+                self.vault_verify = nexdesk_core::vault::recovery_check_groups();
+                self.open_vault_dialog(VaultDlg::VerifyRecoveryKey, window, cx);
+            }
+            VaultDlg::VerifyRecoveryKey => {
+                let key = self.vault_new_key.clone().unwrap_or_default();
+                let typed = [pw1, pw2, rec];
+                // Enter in a box while another is still empty moves on instead of failing.
+                let inputs = [
+                    self.vault_pw1.clone(),
+                    self.vault_pw2.clone(),
+                    self.vault_rec.clone(),
+                ];
+                if let Some(next) = typed.iter().position(|t| t.trim().is_empty()) {
+                    let fh = inputs[next].read(cx).focus_handle.clone();
+                    window.focus(&fh, cx);
+                    cx.notify();
+                    return;
+                }
+                let wrong: Vec<String> = self
+                    .vault_verify
+                    .iter()
+                    .zip(&typed)
+                    .filter(|(g, t)| !nexdesk_core::vault::recovery_group_matches(&key, **g, t))
+                    .map(|(g, _)| (g + 1).to_string())
+                    .collect();
+                if wrong.is_empty() {
+                    self.state.status =
+                        "Recovery key confirmed. Keep it offline, away from this computer.".into();
+                    self.close_vault_dialog(cx);
+                } else {
+                    let list = match wrong.as_slice() {
+                        [one] => format!("Group {one} does not match"),
+                        [a, b] => format!("Groups {a} and {b} do not match"),
+                        [rest @ .., last] => {
+                            format!("Groups {} and {last} do not match", rest.join(", "))
+                        }
+                        [] => unreachable!(),
+                    };
+                    self.vault_error = Some(format!(
+                        "{list}. Check the key you saved, or go back to see it again."
+                    ));
+                    cx.notify();
+                }
+            }
         }
     }
 

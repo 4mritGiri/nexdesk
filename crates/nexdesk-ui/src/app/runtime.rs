@@ -94,6 +94,8 @@ pub fn run(engine_path: std::path::PathBuf, connect: Option<String>) {
                 KeyBinding::new("ctrl-n", AppNewConnection, None),
                 KeyBinding::new("cmd-n", AppNewConnection, None),
                 KeyBinding::new("ctrl-i", AppImport, None),
+                KeyBinding::new("ctrl-l", AppQuickConnect, None),
+                KeyBinding::new("cmd-l", AppQuickConnect, None),
                 KeyBinding::new("cmd-i", AppImport, None),
                 KeyBinding::new("cmd-k", AppCommandPalette, None),
             ]);

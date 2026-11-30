@@ -14,7 +14,7 @@ Adwaita-dark restyle of manager and viewer.
 ## P1 – Daily-use essentials (about 3–4 weeks)
 1. **Vault** (DONE: crypto, recovery key, UI, idle auto-lock, lock with the desktop screen lock, first-start choice of password store, desktop keyring (Secret Service) backend) (`nexdesk-vault`): Argon2id (m=64 MiB, t=3, p=1) → 256-bit key wraps a random data key; data encrypted with
    XChaCha20-Poly1305; header carries version, salt, KDF params; atomic write, mode 0600; `Secret` types zeroized.
-   First-launch wizard, recovery key (24 words, 3-word verification), idle auto-lock.
+   First-launch wizard, recovery key (52 characters, **done**: typing back 3 random groups), idle auto-lock.
    Secret Service backend as the alternative; both implement `CredentialStore`.
 2. ~~**Dynamic resize**~~ **Done**: per-connection toggle, DisplayControl, debounced 150 ms. Scaling toggle remains.
 3. ~~**Toolbar v2**~~ **Done**: Ctrl+Alt+Del, Win+L (menu), screenshot, pause, 1:1 scaling, transfer panel with progress, 2 px strip while the bar is hidden, finished/failed message.
@@ -23,8 +23,8 @@ Adwaita-dark restyle of manager and viewer.
 Exit criteria: all unit tests green; manual test pass on Ubuntu X11 and Wayland against a Windows 10/11 and a Server host.
 
 ## P2 – Management and resilience (3–4 weeks)
-Groups/quick connect/tabs, auto-reconnect (**done**: 6 attempts, 2→30 s backoff, never after a rejected sign-in), SSH tunnel (**done**: per-connection jump host, keys/agent only), **VPN control** (**done**; NetworkManager profile picker in the connection editor, status "VPN connecting → Connected → RDP", wait-for-reachability, optional bring-down after the session; not urgent), performance profiles (text vs media), colour depth and FPS cap (**done**: per connection),
-SSH tunnel for RDP (also the post-quantum path for RDP, see `docs/SECURITY_DESIGN.md`), transfers manager with queue and collision dialog, clipboard history (**done**: last 5 texts, ⋯ menu), pre-connection baseline check (**done**), GUI e2e harness.
+Groups/quick connect (**done**: header ⚡, Ctrl+L)/tabs, auto-reconnect (**done**: 6 attempts, 2→30 s backoff, never after a rejected sign-in), SSH tunnel (**done**: per-connection jump host, keys/agent only), **VPN control** (**done**; NetworkManager profile picker in the connection editor, status "VPN connecting → Connected → RDP", wait-for-reachability, optional bring-down after the session; not urgent), performance profiles (text vs media, **done**: per-connection Picture setting), colour depth and FPS cap (**done**: per connection),
+SSH tunnel for RDP (also the post-quantum path for RDP, see `docs/SECURITY_DESIGN.md`), transfers manager with queue and collision dialog (**done**: collision dialog, open folder; queue priority left), clipboard history (**done**: last 5 texts, ⋯ menu), pre-connection baseline check (**done**), GUI e2e harness (**done**: `make e2e`, manager and session window against a local test RDP server, including Pull, pause/resume, the collision dialog and reconnect; uploads and text clipboard left).
 
 ## P3 – Heavy protocol work (6–10 weeks, parts depend on IronRDP)
 Drive redirection (RDPDR), multi-monitor, wgpu renderer / HiDPI, download resume, audio, session recording, PAM/polkit unlock.
