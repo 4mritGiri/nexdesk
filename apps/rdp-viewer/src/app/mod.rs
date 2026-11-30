@@ -83,6 +83,8 @@ pub enum UserEvent {
     Reconnect(u64),
     /// Session `id` could not start outside the protocol engine (e.g. its SSH tunnel failed).
     SessionError(u64, String),
+    /// Files dragged over or dropped on the window (Wayland; X11 drops come as window events).
+    Drop(crate::wldnd::DropEvent),
 }
 
 /// How the window is set up.
@@ -130,6 +132,8 @@ pub struct App {
     toast: Option<Toast>,
     /// File transfer panel (bottom right).
     files_open: bool,
+    /// Files are being dragged over the window.
+    drop_hover: bool,
     files_scroll: i32,
     files_hover: PanelHit,
     card_close_hot: bool,
@@ -193,6 +197,7 @@ impl App {
             bar_was_visible: false,
             toast: None,
             files_open: false,
+            drop_hover: false,
             files_scroll: 0,
             files_hover: PanelHit::None,
             card_close_hot: false,

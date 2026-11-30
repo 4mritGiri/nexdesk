@@ -81,6 +81,10 @@ pub(super) struct Session {
     pub(super) spec: Option<Arc<Spec>>,
     /// Reconnect attempt in progress (0 = none).
     pub(super) retry: u32,
+    /// Toast to show instead of "Reconnected" (a reconnect the user asked for)
+    pub(super) reconnect_note: Option<String>,
+    /// "Still the current engine" flag of the running protocol engine (see `Started`).
+    pub(super) engine_current: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Frame-rate limit (0 = none).
     pub(super) max_fps: u8,
 }
@@ -107,6 +111,7 @@ impl Session {
             log_user: spec.user.clone(),
             end,
             clip_active: Some(started.clip_active),
+            engine_current: Some(started.current),
             live: Live::new(spec, started.traffic, started.rtt),
             spec: Some(Arc::new(spec.clone())),
             max_fps: spec.max_fps,
@@ -144,6 +149,8 @@ impl Session {
             live: Live::default(),
             spec: None,
             retry: 0,
+            reconnect_note: None,
+            engine_current: None,
             max_fps: 0,
         }
     }

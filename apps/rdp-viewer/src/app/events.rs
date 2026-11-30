@@ -72,6 +72,13 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Reconnect(id) => {
                 self.with_session(el, id, |app, el| app.reconnect_now(el));
             }
+            UserEvent::Drop(crate::wldnd::DropEvent::Hover(on)) => self.set_drop_hover(on),
+            UserEvent::Drop(crate::wldnd::DropEvent::Files(paths)) => {
+                self.set_drop_hover(false);
+                for p in paths {
+                    self.on_dropped_file(p);
+                }
+            }
             UserEvent::FocusProfile(name, reply) => self.on_focus_profile(&name, &reply),
             UserEvent::CertPrompt(id, info, reply) => self.on_cert_prompt(id, &info, reply),
             UserEvent::Rdp(id, event) => {
@@ -85,7 +92,12 @@ impl ApplicationHandler<UserEvent> for App {
         self.sync_tabs();
         match event {
             WindowEvent::CloseRequested => self.on_close_requested(el),
-            WindowEvent::DroppedFile(path) => self.on_dropped_file(path),
+            WindowEvent::HoveredFile(_) => self.set_drop_hover(true),
+            WindowEvent::HoveredFileCancelled => self.set_drop_hover(false),
+            WindowEvent::DroppedFile(path) => {
+                self.set_drop_hover(false);
+                self.on_dropped_file(path);
+            }
             WindowEvent::CursorEntered { .. } => self.cursor_in = true,
             WindowEvent::CursorLeft { .. } => self.on_cursor_left(),
             WindowEvent::RedrawRequested => {
@@ -191,6 +203,11 @@ impl App {
             .map_err(|e| format!("cannot draw in the window: {e}"))?;
         let surface = softbuffer::Surface::new(&context, window.clone())
             .map_err(|e| format!("cannot draw in the window: {e}"))?;
+        // winit only reports file drops on X11; on Wayland they are received here
+        let proxy = self.proxy.clone();
+        crate::wldnd::start(&window, move |e| {
+            let _ = proxy.send_event(UserEvent::Drop(e));
+        });
         self.window = Some(window);
         self.context = Some(context);
         self.surface = Some(surface);
@@ -199,7 +216,10 @@ impl App {
 
     fn window_attributes(&self, el: &ActiveEventLoop) -> WindowAttributes {
         let (w, h) = self.initial_size;
-        let (w, h) = match el.primary_monitor().or_else(|| el.available_monitors().next()) {
+        let (w, h) = match el
+            .primary_monitor()
+            .or_else(|| el.available_monitors().next())
+        {
             Some(m) => fit_on_screen((w, h), m.size().to_logical(m.scale_factor())),
             None => (w, h),
         };
@@ -376,12 +396,21 @@ mod fit_tests {
     #[test]
     fn fits_big_desktops_on_small_screens() {
         // fits already: unchanged
-        assert_eq!(fit_on_screen((1280, 720), LogicalSize::new(1920.0, 1080.0)), (1280, 720));
+        assert_eq!(
+            fit_on_screen((1280, 720), LogicalSize::new(1920.0, 1080.0)),
+            (1280, 720)
+        );
         // 1920x1080 on a 1600x1000 screen: same shape, inside the screen
         let (w, h) = fit_on_screen((1920, 1080), LogicalSize::new(1600.0, 1000.0));
         assert!(w <= 1472 && h <= 880, "{w}x{h}");
-        assert!((f64::from(w) / f64::from(h) - 16.0 / 9.0).abs() < 0.01, "{w}x{h}");
+        assert!(
+            (f64::from(w) / f64::from(h) - 16.0 / 9.0).abs() < 0.01,
+            "{w}x{h}"
+        );
         // a nonsense monitor size does not shrink the window to nothing
-        assert_eq!(fit_on_screen((1920, 1080), LogicalSize::new(0.0, 0.0)), (1920, 1080));
+        assert_eq!(
+            fit_on_screen((1920, 1080), LogicalSize::new(0.0, 0.0)),
+            (1920, 1080)
+        );
     }
 }

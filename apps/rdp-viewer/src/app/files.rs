@@ -108,10 +108,23 @@ impl App {
         self.redraw();
     }
 
+    /// Files are dragged over the window: show where they will go.
+    pub(super) fn set_drop_hover(&mut self, on: bool) {
+        if self.drop_hover != on {
+            self.drop_hover = on;
+            self.redraw();
+        }
+    }
+
     /// A file dropped on the window; the batch goes out once the drop settles.
     pub(super) fn on_dropped_file(&mut self, path: PathBuf) {
+        if self.session.clipboard.is_none() {
+            self.show_toast(TRANSFER_OFF);
+            return;
+        }
         self.session.drop_batch.push(path);
         self.session.drop_deadline = Some(Instant::now() + DROP_SETTLE);
+        self.files_open = true;
     }
 
     /// "Download": save the files copied on the remote computer into the Downloads folder.

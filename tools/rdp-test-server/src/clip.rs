@@ -127,6 +127,7 @@ const CHUNK: u32 = 64 * 1024;
 impl Backend {
     fn ask(&mut self, index: usize, flags: FileContentsFlags, position: u64, size: u32) {
         self.stream += 1;
+        println!("ask {} file {index} at {position}", self.stream);
         let req = FileContentsRequest {
             stream_id: self.stream,
             index: index as i32,
@@ -302,6 +303,7 @@ impl CliprdrBackend for Backend {
             return;
         }
         let data = response.data();
+        println!("got {} {} bytes", response.stream_id(), data.len());
         let index = f.index;
         let pos = match f.size {
             None => {

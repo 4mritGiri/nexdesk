@@ -23,7 +23,15 @@ impl App {
     pub(super) fn bar_action(&mut self, hit: BarHit, el: &ActiveEventLoop) {
         self.close_menus_for(hit);
         match hit {
-            BarHit::Menu => self.toolbar.menu_open = !self.toolbar.menu_open,
+            BarHit::Menu => {
+                self.toolbar.menu_open = !self.toolbar.menu_open;
+                self.toolbar.quality_open = false;
+            }
+            BarHit::Quality => self.toolbar.quality_open = !self.toolbar.quality_open,
+            BarHit::QualityPick(i) => {
+                self.toolbar.quality_open = false;
+                self.apply_quality(el, i);
+            }
             BarHit::Files => {
                 self.files_open = !self.files_open;
                 self.files_scroll = 0;
@@ -94,10 +102,16 @@ impl App {
 
     /// A click elsewhere closes the session menu and the "+" host list.
     fn close_menus_for(&mut self, hit: BarHit) {
-        if !matches!(hit, BarHit::Menu | BarHit::MenuBody | BarHit::Bar) {
+        if !matches!(
+            hit,
+            BarHit::Menu | BarHit::MenuBody | BarHit::Bar | BarHit::Quality
+        ) {
             self.toolbar.menu_open = false;
         }
-        if !matches!(hit, BarHit::NewTab | BarHit::MenuBody | BarHit::Bar) {
+        if !matches!(
+            hit,
+            BarHit::NewTab | BarHit::MenuBody | BarHit::Bar | BarHit::Quality
+        ) {
             self.toolbar.hosts_open = false;
         }
     }
@@ -222,6 +236,9 @@ impl App {
         let live = &self.session.live;
         self.toolbar.stats = live.stats;
         self.toolbar.quality.clone_from(&live.quality);
+        if let Some(spec) = &self.session.spec {
+            self.toolbar.quality_picked = super::connection::quality_picked(spec);
+        }
         self.toolbar.security.clone_from(&live.security_short);
         self.toolbar.clip_on = self.clip_sync && self.session.clipboard.is_some();
         self.toolbar.history = self

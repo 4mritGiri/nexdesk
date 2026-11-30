@@ -497,6 +497,10 @@ pub enum BarHit {
     Clipboard,
     /// Menu: show the connection security card.
     Security,
+    /// Menu: open / close the image quality choices.
+    Quality,
+    /// Menu: image quality choice `i` ([`QUALITY_CHOICES`]).
+    QualityPick(u8),
     /// Inside the open menu, but not on a clickable row.
     MenuBody,
     /// Menu: put clipboard-history entry `i` on the remote clipboard.
@@ -596,8 +600,12 @@ pub struct Toolbar {
     pub clip_on: bool,
     /// Clipboard history for the menu: (one-line preview, copied on the remote).
     pub history: Vec<(String, bool)>,
-    /// Speed preset of the visible session, e.g. "Balanced".
+    /// Image quality of the visible session, e.g. "Balanced".
     pub quality: String,
+    /// The image quality choices are unfolded in the menu.
+    pub quality_open: bool,
+    /// Checked choices: connection speed (0..3) and picture (3..6) in [`QUALITY_CHOICES`].
+    pub quality_picked: (u8, u8),
     /// Short security summary of the visible session, e.g. "TLS · NLA".
     pub security: String,
     pub stats: Option<Stats>,
@@ -607,6 +615,16 @@ pub struct Toolbar {
 }
 
 const HIDE_AFTER: Duration = Duration::from_millis(1800);
+/// The image quality choices of the menu: three connection speeds, then three picture modes.
+pub const QUALITY_CHOICES: [&str; 6] = [
+    "Best quality (fast network)",
+    "Balanced",
+    "Low bandwidth",
+    "Automatic",
+    "Sharp text",
+    "Smooth motion",
+];
+
 /// Height of the bar at UI scale 1.
 pub const BAR_H: i32 = 40;
 /// Gap between the floating bar and the screen edge it rests on.
@@ -637,6 +655,8 @@ impl Toolbar {
             clip_on: true,
             history: Vec::new(),
             quality: String::new(),
+            quality_open: false,
+            quality_picked: (1, 3),
             security: String::new(),
             stats: None,
             hosts_open: false,
@@ -944,7 +964,7 @@ impl Toolbar {
                 right: self.security.clone(),
             },
             MenuRow::Item {
-                hit: BarHit::MenuBody,
+                hit: BarHit::Quality,
                 icon: Icon::Sparkle,
                 tint: 0x00_c0_84_fc,
                 label: "Image quality".into(),
@@ -980,6 +1000,32 @@ impl Toolbar {
                 right: "Win+L".into(),
             },
         ];
+        if self.quality_open {
+            let at = v
+                .iter()
+                .position(|r| {
+                    matches!(
+                        r,
+                        MenuRow::Item {
+                            hit: BarHit::Quality,
+                            ..
+                        }
+                    )
+                })
+                .map_or(v.len(), |i| i + 1);
+            let mut sub = vec![MenuRow::Sub("CONNECTION SPEED")];
+            for i in 0..6u8 {
+                if i == 3 {
+                    sub.push(MenuRow::Sub("PICTURE"));
+                }
+                sub.push(MenuRow::Choice {
+                    hit: BarHit::QualityPick(i),
+                    label: QUALITY_CHOICES[usize::from(i)],
+                    checked: i == self.quality_picked.0 || i == self.quality_picked.1,
+                });
+            }
+            v.splice(at..at, sub);
+        }
         if !self.docked {
             v.push(MenuRow::Item {
                 hit: BarHit::Pin,
@@ -1047,7 +1093,7 @@ impl Toolbar {
             .iter()
             .find(|b| b.0 == BarHit::Menu)
             .map_or(win_w, |b| b.1 + b.2);
-        let w = 272 * u;
+        let w = 310 * u;
         let pad = 6 * u;
         let rows = self.menu_rows();
         let total: i32 = rows.iter().map(|r| r.height(u)).sum::<i32>() + 2 * pad;
@@ -1107,7 +1153,7 @@ impl Toolbar {
             let ((mx, my, mw, mh), rows) = self.menu_layout(win_w, u);
             if pxi >= mx && pxi < mx + mw && pyi >= my && pyi < my + mh {
                 for (row, ry, rh) in rows {
-                    if let MenuRow::Item { hit, .. } = row {
+                    if let MenuRow::Item { hit, .. } | MenuRow::Choice { hit, .. } = row {
                         if pyi >= ry && pyi < ry + rh {
                             return hit;
                         }
@@ -1507,6 +1553,44 @@ impl Toolbar {
                         false,
                     );
                 }
+                MenuRow::Sub(label) => {
+                    c.text_px(
+                        mx + 42 * u,
+                        ry + rh / 2 + 2 * u,
+                        label,
+                        9.5 * uf,
+                        DIM,
+                        false,
+                    );
+                }
+                MenuRow::Choice {
+                    hit,
+                    label,
+                    checked,
+                } => {
+                    if hover == hit {
+                        c.rrect(
+                            mx + 30 * u,
+                            ry + 2 * u,
+                            mw - 36 * u,
+                            rh - 4 * u,
+                            6 * u,
+                            BAR_HOVER,
+                        );
+                    }
+                    let cyr = ry + rh / 2;
+                    if checked {
+                        icons::draw(c, Icon::Check, mx + 50 * u, cyr, 13.0 * uf, ACCENT_HI);
+                    }
+                    c.text_px(
+                        mx + 64 * u,
+                        cyr,
+                        label,
+                        12.5 * uf,
+                        if checked { FG } else { DIM },
+                        false,
+                    );
+                }
                 MenuRow::Divider => {
                     c.rect(mx + 12 * u, ry + rh / 2, mw - 24 * u, u.max(1), EDGE);
                 }
@@ -1535,19 +1619,35 @@ impl Toolbar {
                     let arrow = match hit {
                         BarHit::Send => Some(Icon::ArrowUp),
                         BarHit::Pull => Some(Icon::ArrowDown),
+                        BarHit::Quality if self.quality_open => Some(Icon::ChevronUp),
+                        BarHit::Quality => Some(Icon::ChevronDown),
                         _ => None,
                     };
                     if let Some(a) = arrow {
                         icons::draw(c, a, mx + mw - 22 * u, cyr, 12.0 * uf, DIM);
                     }
+                    // the chevron sits where the value would end
+                    let right_end = if hit == BarHit::Quality { 34 } else { 16 };
                     if !right.is_empty() {
                         let rc = match right.as_str() {
                             "On" => OK,
                             _ if hit == BarHit::Security && self.secure() => OK,
                             _ => DIM,
                         };
+                        // never over the label: shorten the value to the room left
+                        let label_end =
+                            mx + 42 * u + width_px(&label, 13.0 * uf, false) + 12 * u;
+                        let right =
+                            fit_px(&right, mx + mw - right_end * u - label_end, 11.0 * uf, true);
                         let rw = width_px(&right, 11.0 * uf, true);
-                        c.text_px(mx + mw - 16 * u - rw, cyr, &right, 11.0 * uf, rc, true);
+                        c.text_px(
+                            mx + mw - right_end * u - rw,
+                            cyr,
+                            &right,
+                            11.0 * uf,
+                            rc,
+                            true,
+                        );
                     }
                 }
             }
@@ -1626,6 +1726,14 @@ type Bounds = (i32, i32, i32, i32);
 #[derive(Clone, Debug)]
 enum MenuRow {
     Section(&'static str),
+    /// Small heading inside the unfolded image quality choices.
+    Sub(&'static str),
+    /// One image quality choice (a check mark when it is the current one).
+    Choice {
+        hit: BarHit,
+        label: &'static str,
+        checked: bool,
+    },
     Divider,
     Item {
         hit: BarHit,
@@ -1640,6 +1748,8 @@ impl MenuRow {
     fn height(&self, u: i32) -> i32 {
         match self {
             MenuRow::Section(_) => 26 * u,
+            MenuRow::Sub(_) => 22 * u,
+            MenuRow::Choice { .. } => 28 * u,
             MenuRow::Divider => 9 * u,
             MenuRow::Item { .. } => 32 * u,
         }
@@ -2076,6 +2186,7 @@ mod tests {
             Some("~/Downloads"),
             0,
             crate::chrome::PanelHit::OpenFolder,
+            false,
             1,
         );
         t.draw(&mut c, 1, BarHit::Clipboard);
@@ -2165,6 +2276,88 @@ mod tests {
         );
         m.draw(&mut c, 1, ModalHit::Choice(1));
         rgb_png(&buf, w, h, &format!("{dir}/preview-collision.png"));
+
+        // 6. image quality choices open, a long security line, the empty transfer panel
+        let mut buf = vec![desktop; w * h];
+        let mut c = Canvas {
+            buf: &mut buf,
+            w,
+            h,
+        };
+        let mut t = sample_bar(true);
+        t.menu_open = true;
+        t.quality_open = true;
+        t.quality = "Balanced · Sharp text".into();
+        t.quality_picked = (1, 4);
+        crate::chrome::draw_security(
+            &mut c,
+            &crate::chrome::SecurityCard {
+                title: "SBL Desktop",
+                host: "172.31.203.37",
+                line: "Encrypted · TLS · certificate verified · NLA · zero trust",
+                secure: true,
+            },
+            w as i32,
+            BAR_H,
+            1,
+            false,
+        );
+        let g = crate::chrome::panel_geom(w as i32, h as i32, BAR_H, 0, false, 1);
+        crate::chrome::draw_panel(
+            &mut c,
+            &g,
+            &[],
+            None,
+            0,
+            crate::chrome::PanelHit::Send,
+            false,
+            1,
+        );
+        t.draw(&mut c, 1, BarHit::QualityPick(0));
+        rgb_png(&buf, w, h, &format!("{dir}/preview-quality.png"));
+
+        // 6b. the security card with a long line: wide window, then a narrow one
+        for (name, cw) in [("wide", w), ("narrow", 360usize)] {
+            let mut buf = vec![desktop; cw * 200];
+            let mut c = Canvas {
+                buf: &mut buf,
+                w: cw,
+                h: 200,
+            };
+            crate::chrome::draw_security(
+                &mut c,
+                &crate::chrome::SecurityCard {
+                    title: "SBL Desktop",
+                    host: "172.31.203.37",
+                    line: "Encrypted · TLS · certificate verified · NLA · zero trust",
+                    secure: true,
+                },
+                cw as i32,
+                0,
+                1,
+                false,
+            );
+            rgb_png(&buf, cw, 200, &format!("{dir}/preview-card-{name}.png"));
+        }
+
+        // 7. files dragged over the window
+        let mut buf = vec![desktop; w * h];
+        for (i, px) in buf.iter_mut().enumerate() {
+            if (i % w) < w / 2 {
+                *px = 0x00_2b_6c_b0;
+            }
+        }
+        let mut c = Canvas {
+            buf: &mut buf,
+            w,
+            h,
+        };
+        let t = sample_bar(true);
+        let g = crate::chrome::panel_geom(w as i32, h as i32, BAR_H, 0, false, 1);
+        crate::chrome::draw_panel(&mut c, &g, &[], None, 0, crate::chrome::PanelHit::None, true, 1);
+        crate::chrome::draw_drop_overlay(&mut c, BAR_H, "SBL Desktop", 1);
+        t.draw(&mut c, 1, BarHit::None);
+        rgb_png(&buf, w, h, &format!("{dir}/preview-drop.png"));
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod tls;
 mod tunnel;
 mod ui;
 mod vpnuse;
+mod wldnd;
 
 use std::path::PathBuf;
 
@@ -55,8 +56,7 @@ OPTIONS:
                          wallpaper/menu animations/full-window drag; slow also turns off themes and uses 16-bit colour
   --new-window           open this connection in its own window instead of a tab of the open window
   --native-frame         use the system title bar instead of NexDesk's own header bar
-  --x11 / --wayland      force the window system (default: automatic). File drops from the
-                         local desktop need --x11 on Wayland (the winit toolkit lacks Wayland DnD)
+  --x11 / --wayland      force the window system (default: automatic)
   -h, --help             show this help
 
 The password is read from $NEXDESK_PASSWORD or prompted (never passed as an argument).

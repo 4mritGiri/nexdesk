@@ -259,6 +259,17 @@ impl App {
         ))
     }
 
+    /// The security card of the visible session.
+    pub(super) fn security_card(&self) -> chrome::SecurityCard<'_> {
+        let live = &self.session.live;
+        chrome::SecurityCard {
+            title: &self.toolbar.title,
+            host: &live.host,
+            line: &live.security_line,
+            secure: live.secure,
+        }
+    }
+
     /// Overlay card under the pointer.
     pub(super) fn overlay_hit(&self) -> OverlayHit {
         if self.session.modal.is_some() {
@@ -267,10 +278,14 @@ impl App {
         let (x, y) = self.cursor;
         let mut hit = OverlayHit::NONE;
         if self.card_visible() {
-            let (card, close) =
-                chrome::security_geom(self.win_w(), self.content_top(), self.ui_scale());
-            hit.card = card.contains(x, y);
-            hit.card_close = close.contains(x, y);
+            let lay = chrome::security_layout(
+                &self.security_card(),
+                self.win_w(),
+                self.content_top(),
+                self.ui_scale(),
+            );
+            hit.card = lay.card.contains(x, y);
+            hit.card_close = lay.close.contains(x, y);
         }
         if self.files_open {
             hit.panel = self

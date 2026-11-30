@@ -79,7 +79,7 @@ impl Live {
             zero_trust: spec.zero_trust,
             security_line,
             security_short,
-            quality: spec.speed.label().to_string(),
+            quality: super::connection::quality_label(spec),
             ..Self::default()
         }
     }

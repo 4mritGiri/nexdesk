@@ -25,6 +25,9 @@ pub struct Started {
     pub traffic: Arc<Traffic>,
     /// Last TCP connect time to the server in ms (`u32::MAX` = not measured yet / no answer).
     pub rtt: Arc<AtomicU32>,
+    /// Cleared when this engine is replaced (e.g. a new image quality): from then on its
+    /// messages, including the "ended" of its shutdown, are no longer passed to the window.
+    pub current: Arc<AtomicBool>,
 }
 
 /// Measure the round trip to the server every few seconds (a TCP connect, like the manager's
@@ -236,6 +239,8 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
         clip_handle = Some(clip.handle());
     }
 
+    let current = Arc::new(AtomicBool::new(true));
+    let current_e = current.clone();
     std::thread::Builder::new()
         .name(format!("rdp-engine-{id}"))
         .spawn(move || {
@@ -244,10 +249,14 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
                 .build()
                 .expect("tokio runtime");
             let stage = |s: &'static str| {
-                let _ = proxy.send_event(UserEvent::Rdp(id, RdpOutputEvent::Stage(s)));
+                if current_e.load(Ordering::Relaxed) {
+                    let _ = proxy.send_event(UserEvent::Rdp(id, RdpOutputEvent::Stage(s)));
+                }
             };
             let fail = |e: String| {
-                let _ = proxy.send_event(UserEvent::SessionError(id, e));
+                if current_e.load(Ordering::Relaxed) {
+                    let _ = proxy.send_event(UserEvent::SessionError(id, e));
+                }
             };
             // VPN first: never connect without it (no silent fallback to a direct connection).
             let _vpn = if vpn.is_empty() {
@@ -287,6 +296,9 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
             rt.block_on(async move {
                 let forward = async {
                     while let Some(ev) = out_rx.recv().await {
+                        if !current_e.load(Ordering::Relaxed) {
+                            continue; // replaced: drain quietly until the engine stops
+                        }
                         if proxy.send_event(UserEvent::Rdp(id, ev)).is_err() {
                             break;
                         }
@@ -303,5 +315,6 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
         clip_active,
         traffic,
         rtt,
+        current,
     })
 }

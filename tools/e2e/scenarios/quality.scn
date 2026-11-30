@@ -1,0 +1,43 @@
+# Image quality from the session menu: the choices unfold in the menu, and picking one
+# reconnects the session with the new setting (the picture comes back).
+wait-window
+key ctrl+l
+expect-change 1500
+type test@127.0.0.1:${E2E_RDP_PORT}
+key Return
+expect-change 3000
+settle
+type test
+key Return
+wait-new-window 30
+settle
+# trust the test certificate
+click 578 483
+expect-color 100 200 f2f2f2 30000
+expect-log clipboard ready 10000
+# the security card fits its text
+wait 300
+shot 01-security-card
+# ⋯ menu, then Image quality
+click 1208 20
+expect-change 1500
+click 1060 225
+expect-change 1500
+shot 02-quality-choices
+# Low bandwidth: the session reconnects with it
+click 1060 333
+expect-log connected 30000
+expect-color 100 200 f2f2f2 30000
+# and it stays connected (the old connection's shutdown is not taken for a drop)
+mark
+expect-no-log connected 4000
+expect-color 100 200 f2f2f2 1000
+# the picture keeps moving (the square on the test server)
+mark
+expect-change 2000
+shot 03-applied
+# the transfer panel, empty: the drop area
+click 1108 20
+expect-change 1500
+wait 300
+shot 04-transfer-panel

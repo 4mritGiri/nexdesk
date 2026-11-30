@@ -25,6 +25,10 @@ pub enum Icon {
     ArrowDown,
     ArrowUp,
     Lock,
+    Check,
+    ChevronDown,
+    ChevronUp,
+    Trash,
 }
 
 struct Pen<'c, 'b> {
@@ -225,6 +229,16 @@ pub fn draw(c: &mut Canvas, icon: Icon, cx: i32, cy: i32, size: f32, color: u32)
             path.extend(arc);
             path.push((16.0, 11.0));
             p.line(&path);
+        }
+        Icon::Check => p.line(&[(5.0, 12.5), (10.0, 17.5), (19.5, 7.0)]),
+        Icon::ChevronDown => p.line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
+        Icon::ChevronUp => p.line(&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]),
+        Icon::Trash => {
+            p.line(&[(4.0, 6.5), (20.0, 6.5)]);
+            p.line(&[(9.0, 6.5), (9.5, 3.5), (14.5, 3.5), (15.0, 6.5)]);
+            p.line(&[(6.0, 6.5), (7.0, 20.5), (17.0, 20.5), (18.0, 6.5)]);
+            p.line(&[(10.0, 10.5), (10.0, 16.5)]);
+            p.line(&[(14.0, 10.5), (14.0, 16.5)]);
         }
         Icon::Fit => {
             p.rrect(3.0, 5.0, 21.0, 19.0, 2.0);

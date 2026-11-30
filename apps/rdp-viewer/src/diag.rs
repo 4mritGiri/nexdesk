@@ -121,7 +121,10 @@ mod tests {
             ),
             "[CredSSP] CredSSP: InvalidToken"
         );
-        assert_eq!(strip_locations("[TCP connect] refused"), "[TCP connect] refused");
+        assert_eq!(
+            strip_locations("[TCP connect] refused"),
+            "[TCP connect] refused"
+        );
         assert_eq!(strip_locations("a [b @ c"), "a [b @ c");
     }
 

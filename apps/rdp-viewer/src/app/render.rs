@@ -87,7 +87,10 @@ impl App {
         // Messages sit in the top-right corner, under the security card when it is shown.
         let toast_top = content_top
             + if card {
-                chrome::security_geom(1, 0, u).0.h + 22 * u
+                chrome::security_layout(&self.security_card(), 1, 0, u)
+                    .card
+                    .h
+                    + 22 * u
             } else {
                 0
             };
@@ -156,8 +159,12 @@ impl App {
                     saved_label.as_deref(),
                     self.files_scroll,
                     self.files_hover,
+                    self.drop_hover,
                     u,
                 );
+            }
+            if self.drop_hover && self.session.clipboard.is_some() {
+                chrome::draw_drop_overlay(&mut c, content_top, &self.toolbar.title, u);
             }
             if let Some(progress) = strip {
                 draw_progress_strip(&mut c, progress, content_top, u);

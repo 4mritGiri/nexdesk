@@ -27,6 +27,7 @@ use ironrdp_cliprdr::pdu::{
 
 use crate::engine::{EngineHandle, EngineMsg};
 use crate::transport::{Transport, TransportEvent};
+pub use convert::parse_uri_list;
 pub use history::{History, HistoryItem};
 pub use progress::{CollisionAsk, OnCollision, Transfer, TransferState, Transfers};
 

@@ -35,9 +35,52 @@ pub struct SecurityCard<'a> {
     pub secure: bool,
 }
 
-/// Card and close-button rectangles. `top` is where the remote picture starts.
-pub fn security_geom(win_w: i32, top: i32, u: i32) -> (Rect, Rect) {
-    let (w, h) = (300 * u, 58 * u);
+/// Where the security card and its parts go. The card is as wide as its text needs (up to a
+/// limit) and wraps at the " · " separators instead of cutting the text off.
+pub struct SecurityLayout {
+    pub card: Rect,
+    pub close: Rect,
+    title: Vec<String>,
+    line: Vec<String>,
+}
+
+const SEC_TITLE_PX: f32 = 13.0;
+const SEC_LINE_PX: f32 = 11.0;
+/// Icon tile and gaps left of the text, close button right of it.
+const SEC_CHROME: i32 = 12 + 34 + 12 + 6 + 32;
+
+/// Break `s` at " · " into lines no wider than `room` (an overlong piece is shortened).
+fn wrap_dots(s: &str, room: i32, px: f32, mono: bool) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in s.split(" · ") {
+        match lines.last_mut() {
+            Some(l) if width_px(&format!("{l} · {part}"), px, mono) <= room => {
+                l.push_str(" · ");
+                l.push_str(part);
+            }
+            _ => lines.push(fit_px(part, room, px, mono)),
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines.truncate(3);
+    lines
+}
+
+/// Card layout. `top` is where the remote picture starts.
+pub fn security_layout(card: &SecurityCard, win_w: i32, top: i32, u: i32) -> SecurityLayout {
+    let uf = u as f32;
+    let title = format!("{} · {}", card.title, card.host);
+    let need =
+        width_px(&title, SEC_TITLE_PX * uf, false).max(width_px(card.line, SEC_LINE_PX * uf, true))
+            + SEC_CHROME * u;
+    let max_w = (win_w - 32 * u).min(480 * u).max(220 * u);
+    let w = need.clamp((300 * u).min(max_w), max_w);
+    let room = w - SEC_CHROME * u;
+    let title = wrap_dots(&title, room, SEC_TITLE_PX * uf, false);
+    let line = wrap_dots(card.line, room, SEC_LINE_PX * uf, true);
+    let h = (58 + 17 * (title.len() as i32 - 1) + 15 * (line.len() as i32 - 1)) * u;
     let card = Rect {
         x: win_w - w - 16 * u,
         y: top + 14 * u,
@@ -46,11 +89,16 @@ pub fn security_geom(win_w: i32, top: i32, u: i32) -> (Rect, Rect) {
     };
     let close = Rect {
         x: card.x + w - 32 * u,
-        y: card.y + h / 2 - 12 * u,
+        y: card.y + 17 * u,
         w: 24 * u,
         h: 24 * u,
     };
-    (card, close)
+    SecurityLayout {
+        card,
+        close,
+        title,
+        line,
+    }
 }
 
 pub fn draw_security(
@@ -62,12 +110,13 @@ pub fn draw_security(
     close_hot: bool,
 ) {
     let uf = u as f32;
-    let (r, close) = security_geom(win_w, top, u);
+    let lay = security_layout(card, win_w, top, u);
+    let (r, close) = (lay.card, lay.close);
     let tint = if card.secure { OK } else { crate::ui::WARN };
     c.rrect(r.x - u, r.y - u, r.w + 2 * u, r.h + 2 * u, 13 * u, EDGE);
     c.rrect(r.x, r.y, r.w, r.h, 12 * u, PANEL_BG);
-    // icon tile
-    let (tx, ty, ts) = (r.x + 12 * u, r.y + r.h / 2 - 17 * u, 34 * u);
+    // icon tile (top-aligned, so a wrapped card keeps it next to the title)
+    let (tx, ty, ts) = (r.x + 12 * u, r.y + 12 * u, 34 * u);
     c.rrect(tx, ty, ts, ts, 9 * u, mix(PANEL_BG, tint, 0.35));
     c.rrect(
         tx + u,
@@ -86,16 +135,20 @@ pub fn draw_security(
         tint,
     );
     let text_x = tx + ts + 12 * u;
-    let room = close.x - 6 * u - text_x;
-    let title = fit_px(
-        &format!("{} · {}", card.title, card.host),
-        room,
-        13.0 * uf,
-        false,
-    );
-    c.text_px(text_x, r.y + 21 * u, &title, 13.0 * uf, FG, false);
-    let line = fit_px(card.line, room, 11.0 * uf, true);
-    c.text_px(text_x, r.y + 39 * u, &line, 11.0 * uf, tint, true);
+    let mut y = r.y + 21 * u;
+    for (i, t) in lay.title.iter().enumerate() {
+        if i > 0 {
+            y += 17 * u;
+        }
+        c.text_px(text_x, y, t, SEC_TITLE_PX * uf, FG, false);
+    }
+    y += 18 * u;
+    for (i, t) in lay.line.iter().enumerate() {
+        if i > 0 {
+            y += 15 * u;
+        }
+        c.text_px(text_x, y, t, SEC_LINE_PX * uf, tint, true);
+    }
     if close_hot {
         c.circle(
             close.x + close.w / 2,
@@ -143,14 +196,19 @@ pub struct PanelGeom {
 const FOOT_H: i32 = 38;
 const OPEN_LABEL: &str = "Open folder";
 
-const HEAD_H: i32 = 46;
+const HEAD_H: i32 = 50;
+const CHIP_PX: f32 = 11.5;
+const SEND_LABEL: &str = "Send";
+const PULL_LABEL: &str = "Pull";
+/// Height of the empty list (the drop area).
+const EMPTY_H: i32 = 150;
 const ROW_H: i32 = 76;
 const ROW_GAP: i32 = 8;
 
 /// Height of the whole list content (for scrolling).
 pub fn content_h(n: usize, u: i32) -> i32 {
     if n == 0 {
-        70 * u
+        EMPTY_H * u
     } else {
         n as i32 * (ROW_H + ROW_GAP) * u + 4 * u
     }
@@ -176,17 +234,33 @@ pub fn panel_geom(win_w: i32, win_h: i32, top: i32, n: usize, footer: bool, u: i
         h: 24 * u,
     };
     let chip = |right: i32, label: &str| {
-        let cw = width_px(label, 11.0 * u as f32, true) + 16 * u;
+        let cw = width_px(label, CHIP_PX * u as f32, false) + 36 * u;
         Rect {
             x: right - cw,
-            y: hy - 11 * u,
+            y: hy - 13 * u,
             w: cw,
-            h: 22 * u,
+            h: 26 * u,
         }
     };
-    let pull = chip(close.x - 6 * u, "+ Pull");
-    let send = chip(pull.x - 6 * u, "+ Send");
-    let clear = chip(send.x - 6 * u, "Clear");
+    let pull = chip(close.x - 6 * u, PULL_LABEL);
+    let send = chip(pull.x - 6 * u, SEND_LABEL);
+    // nothing to clear in an empty list: no button
+    let clear = if n == 0 {
+        Rect {
+            x: send.x,
+            y: send.y,
+            w: 0,
+            h: 0,
+        }
+    } else {
+        let cw = 26 * u;
+        Rect {
+            x: send.x - 6 * u - cw,
+            y: hy - 13 * u,
+            w: cw,
+            h: 26 * u,
+        }
+    };
     let list = Rect {
         x: panel.x + 10 * u,
         y: panel.y + HEAD_H * u + 6 * u,
@@ -257,6 +331,7 @@ pub fn size(bytes: u64) -> String {
 }
 
 /// `saved`: the folder the last Pull saved into, shown in the footer.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_panel(
     c: &mut Canvas,
     g: &PanelGeom,
@@ -264,6 +339,7 @@ pub fn draw_panel(
     saved: Option<&str>,
     scroll: i32,
     hover: PanelHit,
+    drop_hover: bool,
     u: i32,
 ) {
     let uf = u as f32;
@@ -286,27 +362,48 @@ pub fn draw_panel(
         mix(PANEL_BG, ACCENT_HI, 0.25),
     );
     c.text_px(cx + 6 * u, hy, &count, 11.0 * uf, ACCENT_HI, false);
-    for (r, label, h) in [
-        (g.clear, "Clear", PanelHit::Clear),
-        (g.send, "+ Send", PanelHit::Send),
-        (g.pull, "+ Pull", PanelHit::Pull),
+    for (r, label, icon, tint, h) in [
+        (g.send, SEND_LABEL, Icon::Upload, ACCENT_HI, PanelHit::Send),
+        (g.pull, PULL_LABEL, Icon::Download, OK, PanelHit::Pull),
     ] {
         let hot = hover == h;
+        c.rrect(r.x, r.y, r.w, r.h, 7 * u, mix(PANEL_BG, tint, if hot { 0.45 } else { 0.28 }));
+        c.rrect(
+            r.x + u,
+            r.y + u,
+            r.w - 2 * u,
+            r.h - 2 * u,
+            6 * u,
+            mix(PANEL_BG, tint, if hot { 0.22 } else { 0.1 }),
+        );
+        icons::draw(c, icon, r.x + 15 * u, r.y + r.h / 2, 13.0 * uf, tint);
+        c.text_px(
+            r.x + 27 * u,
+            r.y + r.h / 2,
+            label,
+            CHIP_PX * uf,
+            if hot { FG } else { mix(DIM, FG, 0.5) },
+            false,
+        );
+    }
+    if g.clear.w > 0 {
+        let hot = hover == PanelHit::Clear;
+        let r = g.clear;
         c.rrect(
             r.x,
             r.y,
             r.w,
             r.h,
-            6 * u,
+            7 * u,
             if hot { BAR_HOVER } else { RAISED },
         );
-        c.text_px(
-            r.x + 8 * u,
+        icons::draw(
+            c,
+            Icon::Trash,
+            r.x + r.w / 2,
             r.y + r.h / 2,
-            label,
-            11.0 * uf,
-            if hot { FG } else { DIM },
-            true,
+            13.0 * uf,
+            if hot { DANGER } else { DIM },
         );
     }
     let close_hot = hover == PanelHit::Close;
@@ -362,10 +459,7 @@ pub fn draw_panel(
             h: l.h as usize,
         };
         if list.is_empty() {
-            let msg = "No transfers yet. Drop files on the window, or use + Send.";
-            let m = fit_px(msg, l.w - 16 * u, 12.0 * uf, false);
-            let mw = width_px(&m, 12.0 * uf, false);
-            sc.text_px((l.w - mw) / 2, 30 * u, &m, 12.0 * uf, DIM, false);
+            draw_drop_zone(&mut sc, l.w, l.h.min(EMPTY_H * u), drop_hover, u);
         }
         for (i, t) in list.iter().enumerate() {
             let ry = i as i32 * (ROW_H + ROW_GAP) * u - scroll;
@@ -395,6 +489,108 @@ pub fn draw_panel(
         let ty = l.y + (scroll * (l.h - th)) / (total - l.h).max(1);
         c.rrect(p.x + p.w - 6 * u, ty, 3 * u, th, 2 * u, EDGE);
     }
+}
+
+/// Dashed rounded outline (the drop area).
+#[allow(clippy::too_many_arguments)]
+fn dashed_rrect(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, r: i32, color: u32, u: i32) {
+    let (dash, gap, t) = (7 * u, 5 * u, u.max(1));
+    let mut i = x + r;
+    while i < x + w - r {
+        let len = dash.min(x + w - r - i);
+        c.rect(i, y, len, t, color);
+        c.rect(i, y + h - t, len, t, color);
+        i += dash + gap;
+    }
+    let mut j = y + r;
+    while j < y + h - r {
+        let len = dash.min(y + h - r - j);
+        c.rect(x, j, t, len, color);
+        c.rect(x + w - t, j, t, len, color);
+        j += dash + gap;
+    }
+    let (rf, tf) = (r as f32 - t as f32 / 2.0, t as f32);
+    for (cx, cy, a0) in [
+        (x + w - r, y + r, -90.0f32),
+        (x + w - r, y + h - r, 0.0),
+        (x + r, y + h - r, 90.0),
+        (x + r, y + r, 180.0),
+    ] {
+        let pts: Vec<(f32, f32)> = (0..=6)
+            .map(|k| {
+                let a = (a0 + 15.0 * k as f32).to_radians();
+                (cx as f32 + rf * a.cos(), cy as f32 + rf * a.sin())
+            })
+            .collect();
+        c.polyline(&pts, tf, color);
+    }
+}
+
+/// Empty transfer list: where to drop files, and what Send / Pull do.
+fn draw_drop_zone(c: &mut Canvas, w: i32, h: i32, hot: bool, u: i32) {
+    let uf = u as f32;
+    let (x, y, zw, zh) = (2 * u, 4 * u, w - 4 * u, h - 8 * u);
+    if hot {
+        c.rrect(x, y, zw, zh, 12 * u, mix(PANEL_BG, ACCENT_HI, 0.12));
+    }
+    dashed_rrect(
+        c,
+        x,
+        y,
+        zw,
+        zh,
+        12 * u,
+        if hot { ACCENT_HI } else { mix(PANEL_BG, DIM, 0.45) },
+        u,
+    );
+    let cx = x + zw / 2;
+    let iy = y + 38 * u;
+    c.circle(cx, iy, 21 * u, mix(PANEL_BG, ACCENT_HI, if hot { 0.35 } else { 0.18 }));
+    icons::draw(c, Icon::Upload, cx, iy, 20.0 * uf, ACCENT_HI);
+    let title = if hot {
+        "Release to send the files"
+    } else {
+        "Drop files here to send them"
+    };
+    let tw = width_px(title, 13.0 * uf, false);
+    c.text_px(cx - tw / 2, iy + 38 * u, title, 13.0 * uf, FG, false);
+    let hint = fit_px(
+        "or use Send. Pull saves files copied on the remote.",
+        zw - 24 * u,
+        11.0 * uf,
+        false,
+    );
+    let hw = width_px(&hint, 11.0 * uf, false);
+    c.text_px(cx - hw / 2, iy + 58 * u, &hint, 11.0 * uf, DIM, false);
+}
+
+/// Files dragged over the session: a frame around the picture and where they will go.
+pub fn draw_drop_overlay(c: &mut Canvas, top: i32, target: &str, u: i32) {
+    let uf = u as f32;
+    let (w, h) = (c.w as i32, c.h as i32);
+    // darken the picture
+    for row in top.max(0)..h {
+        let base = row as usize * c.w;
+        for px in &mut c.buf[base..base + c.w] {
+            *px = mix(*px, 0x00_08_0b_12, 0.55);
+        }
+    }
+    let m = 14 * u;
+    dashed_rrect(c, m, top + m, w - 2 * m, h - top - 2 * m, 16 * u, ACCENT_HI, u * 2);
+    let (cw, ch) = ((380 * u).min(w - 4 * m), 128 * u);
+    let (cx, cy) = (w / 2 - cw / 2, top + (h - top) / 2 - ch / 2);
+    c.rrect(cx - u, cy - u, cw + 2 * u, ch + 2 * u, 15 * u, EDGE);
+    c.rrect(cx, cy, cw, ch, 14 * u, PANEL_BG);
+    let mid = cx + cw / 2;
+    c.circle(mid, cy + 36 * u, 22 * u, mix(PANEL_BG, ACCENT_HI, 0.3));
+    icons::draw(c, Icon::Upload, mid, cy + 36 * u, 22.0 * uf, ACCENT_HI);
+    let title = fit_px(&format!("Drop to send to {target}"), cw - 24 * u, 14.0 * uf, false);
+    let tw = width_px(&title, 14.0 * uf, false);
+    c.text_px(mid - tw / 2, cy + 78 * u, &title, 14.0 * uf, FG, false);
+    let hint = "The files go to the remote clipboard; paste them there with Ctrl+V";
+    let hint = fit_px(hint, cw - 24 * u, 11.0 * uf, false);
+    let hw = width_px(&hint, 11.0 * uf, false);
+    c.text_px(mid - hw / 2, cy + 100 * u, &hint, 11.0 * uf, DIM, false);
 }
 
 /// "Cancel" link of a running row: (x, y, w, h) relative to the row.
@@ -578,9 +774,25 @@ mod tests {
         // many rows: the panel stops growing and the list scrolls
         let big = panel_geom(1280, 720, 40, 40, false, 1);
         assert!(big.panel.h <= 420 && content_h(40, 1) > big.list.h);
-        let (card, close) = security_geom(1280, 40, 1);
+        let sc = SecurityCard {
+            title: "SBL Desktop",
+            host: "172.31.203.37",
+            line: "Encrypted · TLS · certificate verified · zero trust",
+            secure: true,
+        };
+        let lay = security_layout(&sc, 1280, 40, 1);
+        let (card, close) = (lay.card, lay.close);
         assert!(card.x + card.w <= 1280 && card.y >= 40);
         assert!(card.contains(f64::from(close.x + 5), f64::from(close.y + 5)));
+        // nothing is cut off: wide enough, or wrapped onto more lines
+        assert!(lay.line.iter().all(|l| !l.contains('…')), "{:?}", lay.line);
+        let narrow = security_layout(&sc, 330, 40, 1);
+        assert!(
+            narrow.line.len() > 1 && narrow.card.h > 58,
+            "{:?}",
+            narrow.line
+        );
+        assert!(narrow.card.x >= 0);
         // the Cancel link of a running row is hit; a finished row has none
         let rows = vec![
             Transfer {

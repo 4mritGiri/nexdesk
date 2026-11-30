@@ -15,7 +15,37 @@ use ironrdp_input::Database;
 use nexdesk_core::logs::Level;
 use winit::{dpi::PhysicalSize, event_loop::ActiveEventLoop};
 
+use nexdesk_core::profiles::{Optimize, Speed};
+
 use super::{session::Frame, App, UserEvent};
+
+/// "Balanced", "Low bandwidth · Sharp text": what the menu shows next to Image quality.
+pub(super) fn quality_label(spec: &crate::ipc::Spec) -> String {
+    let speed = match spec.speed {
+        Speed::Lan => "Best quality",
+        Speed::Balanced => "Balanced",
+        Speed::Slow => "Low bandwidth",
+    };
+    match spec.optimize {
+        Optimize::Auto => speed.to_string(),
+        o => format!("{speed} · {}", o.label()),
+    }
+}
+
+/// The checked image quality choices: (speed 0..3, picture 3..6).
+pub(super) fn quality_picked(spec: &crate::ipc::Spec) -> (u8, u8) {
+    let speed = match spec.speed {
+        Speed::Lan => 0,
+        Speed::Balanced => 1,
+        Speed::Slow => 2,
+    };
+    let picture = match spec.optimize {
+        Optimize::Auto => 3,
+        Optimize::Text => 4,
+        Optimize::Motion => 5,
+    };
+    (speed, picture)
+}
 
 /// Pauses before each reconnect attempt after a dropped connection, in seconds.
 const RECONNECT_DELAYS: [u64; 6] = [2, 4, 8, 15, 30, 30];
@@ -105,9 +135,10 @@ impl App {
     /// The first picture after a reconnect.
     fn on_reconnected(&mut self) {
         self.session.retry = 0;
-        self.log_connection(Level::Info, "Reconnected", "");
+        let note = self.session.reconnect_note.take();
+        self.log_connection(Level::Info, "Reconnected", note.as_deref().unwrap_or(""));
         if !self.bg {
-            self.show_toast("Reconnected");
+            self.show_toast(note.unwrap_or_else(|| "Reconnected".into()));
         }
         // The new session starts at the saved size; follow the window again.
         if self.session.dynamic_resize {
@@ -182,6 +213,38 @@ impl App {
     }
 
     /// Start a new engine for the visible session (same id, same settings).
+    /// The menu's image quality choice `i` (see [`crate::ui::QUALITY_CHOICES`]): connection
+    /// speed and picture mode are agreed when connecting, so the session reconnects with the
+    /// new setting (this session only; the saved connection keeps its own).
+    pub(super) fn apply_quality(&mut self, el: &ActiveEventLoop, i: u8) {
+        let Some(old) = self.session.spec.clone() else {
+            return;
+        };
+        let mut spec = (*old).clone();
+        match i {
+            0 => spec.speed = Speed::Lan,
+            1 => spec.speed = Speed::Balanced,
+            2 => spec.speed = Speed::Slow,
+            3 => spec.optimize = Optimize::Auto,
+            4 => spec.optimize = Optimize::Text,
+            5 => spec.optimize = Optimize::Motion,
+            _ => return,
+        }
+        if spec.speed == old.speed && spec.optimize == old.optimize {
+            return;
+        }
+        let label = quality_label(&spec);
+        self.session.live.quality.clone_from(&label);
+        self.session.spec = Some(std::sync::Arc::new(spec));
+        self.log_connection(Level::Info, "Step", &format!("Image quality: {label}"));
+        // reconnect at once through the usual path; the toast replaces "Reconnected"
+        self.session.retry = self.session.retry.max(1);
+        self.session.reconnect_note = Some(format!("Image quality: {label}"));
+        self.reconnect_now(el);
+        self.session.stage = format!("Applying image quality: {label}");
+        self.show_toast(format!("Applying image quality: {label}…"));
+    }
+
     pub(super) fn reconnect_now(&mut self, el: &ActiveEventLoop) {
         let Some(spec) = self.session.spec.clone().filter(|_| self.session.retry > 0) else {
             return;
@@ -199,6 +262,10 @@ impl App {
                 return;
             }
         };
+        // the old engine is told to stop; whatever it still reports is no longer ours
+        if let Some(old) = self.session.engine_current.replace(started.current) {
+            old.store(false, Ordering::Relaxed);
+        }
         let _ = self.session.input_tx.send(RdpInputEvent::Close);
         self.session.input_tx = started.input_tx;
         self.session.db = Database::new();
