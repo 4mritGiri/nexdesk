@@ -127,6 +127,7 @@ impl App {
         end: Option<Sender<Result<(), String>>>,
     ) -> Result<u64, String> {
         let id = self.next_id;
+        let spec = &self.desktop_for_window(spec);
         let started =
             crate::session::start(id, spec, self.proxy.clone()).map_err(|e| format!("{e:#}"))?;
         self.next_id += 1;
@@ -153,6 +154,34 @@ impl App {
         self.sync_tabs();
         self.redraw();
         Ok(id)
+    }
+
+    /// `spec` with a remote desktop exactly the size of the window's picture area (in screen
+    /// pixels), so the picture is shown 1:1 instead of being scaled (scaling blurs text), and
+    /// with the screen's scale factor for Windows.
+    fn desktop_for_window(&self, spec: &Spec) -> Spec {
+        let mut s = spec.clone();
+        let Some(w) = &self.window else {
+            return s;
+        };
+        s.scale_percent = scale_percent(w.scale_factor());
+        let (cw, ch) = if w.fullscreen().is_some() || spec.fullscreen {
+            match w.current_monitor() {
+                Some(m) => (m.size().width, m.size().height),
+                None => return s,
+            }
+        } else {
+            let size = w.inner_size();
+            (
+                size.width,
+                size.height.saturating_sub(self.header_h().max(0) as u32),
+            )
+        };
+        if let Some((dw, dh)) = desktop_size(cw, ch) {
+            s.width = dw;
+            s.height = dh;
+        }
+        s
     }
 
     /// Close the visible session. Goes to `prefer` if given and still open, else a neighbour.
@@ -269,5 +298,40 @@ impl App {
             .iter()
             .find(|p| p.session.log_profile == profile)
             .map(|p| p.session.id)
+    }
+}
+
+/// A remote desktop size for a picture area of `w` x `h` screen pixels: even width (some
+/// servers need it), within what RDP allows; `None` when the area is too small to use.
+pub(super) fn desktop_size(w: u32, h: u32) -> Option<(u16, u16)> {
+    if w < 200 || h < 200 {
+        return None;
+    }
+    Some(((w.min(8192) & !1) as u16, h.min(8192) as u16))
+}
+
+/// Windows' desktop scale for a screen scale factor: the nearest step it supports.
+pub(super) fn scale_percent(factor: f64) -> u32 {
+    const STEPS: [u32; 9] = [100, 125, 150, 175, 200, 250, 300, 400, 500];
+    let want = (factor * 100.0).round() as i64;
+    STEPS
+        .into_iter()
+        .min_by_key(|s| (i64::from(*s) - want).abs())
+        .unwrap_or(100)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_follows_the_picture_area() {
+        assert_eq!(desktop_size(1281, 680), Some((1280, 680)));
+        assert_eq!(desktop_size(9000, 9000), Some((8192, 8192)));
+        assert_eq!(desktop_size(150, 680), None);
+        assert_eq!(scale_percent(1.0), 100);
+        assert_eq!(scale_percent(1.25), 125);
+        assert_eq!(scale_percent(1.33), 125);
+        assert_eq!(scale_percent(2.0), 200);
     }
 }

@@ -100,6 +100,7 @@ impl App {
         let view = self.view();
         let header = self.header_h();
 
+        let t_start = Instant::now();
         let (Some(window), Some(surface)) = (self.window.as_ref(), self.surface.as_mut()) else {
             return;
         };
@@ -113,6 +114,7 @@ impl App {
         let Ok(mut buffer) = surface.buffer_mut() else {
             return;
         };
+        let t_buffer = Instant::now();
         let header = (header as u32).min(size.height);
         match (self.session.shown(), view) {
             (Some(frame), Some(v)) => {
@@ -123,6 +125,7 @@ impl App {
             }
             _ => buffer.fill(ui::BG),
         }
+        let t_blit = Instant::now();
         {
             let mut c = Canvas {
                 buf: &mut buffer,
@@ -179,7 +182,48 @@ impl App {
                 m.draw(&mut c, u, modal_hover);
             }
         }
+        let t_over = Instant::now();
         let _ = buffer.present();
+        if let Some(p) = &mut self.perf {
+            p.add([t_buffer - t_start, t_blit - t_buffer, t_over - t_blit, t_over.elapsed()]);
+        }
+    }
+}
+
+/// `NEXDESK_PERF=1`: average time of each drawing step, printed every 2 s on stderr.
+#[derive(Default)]
+pub(super) struct DrawPerf {
+    sum: [Duration; 4],
+    n: u32,
+    since: Option<Instant>,
+}
+
+impl DrawPerf {
+    pub(super) fn from_env() -> Option<Self> {
+        std::env::var_os("NEXDESK_PERF").map(|_| Self::default())
+    }
+
+    fn add(&mut self, t: [Duration; 4]) {
+        for (s, d) in self.sum.iter_mut().zip(t) {
+            *s += d;
+        }
+        self.n += 1;
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= Duration::from_secs(2) {
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0 / f64::from(self.n);
+            eprintln!(
+                "draw x{}: buffer {:.2} ms, picture {:.2} ms, overlays {:.2} ms, present {:.2} ms",
+                self.n,
+                ms(self.sum[0]),
+                ms(self.sum[1]),
+                ms(self.sum[2]),
+                ms(self.sum[3])
+            );
+            *self = Self {
+                since: Some(Instant::now()),
+                ..Self::default()
+            };
+        }
     }
 }
 

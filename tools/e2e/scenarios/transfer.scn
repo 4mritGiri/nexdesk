@@ -13,7 +13,7 @@ type test
 key Return
 wait-new-window 30
 settle
-click 578 483
+click 578 503
 expect-color 100 200 f2f2f2 30000
 expect-log clipboard ready 10000
 key F9
@@ -22,16 +22,16 @@ expect-log range big.bin 10000
 wait 800
 shot 01-downloading
 # Pause: no more chunks are asked for
-click 1120 670
+click 1120 710
 wait 500
 mark
 expect-no-log range big.bin 1500
 shot 02-paused
 # Resume
-click 1120 670
+click 1120 710
 expect-log range big.bin 3000
 # Pull into ~/Downloads
-click 1199 581
+click 1196 619
 expect-log range report.txt 30000
 wait 1500
 shot 03-already-exists

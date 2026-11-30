@@ -306,6 +306,7 @@ fn main() -> Result<()> {
         ssh_tunnel: args.ssh_tunnel.clone().unwrap_or_default(),
         vpn: args.vpn.clone().unwrap_or_default(),
         vpn_down_after: args.vpn_down_after,
+        scale_percent: 0,
         profile: std::env::var("NEXDESK_PROFILE")
             .ok()
             .filter(|p| !p.trim().is_empty())

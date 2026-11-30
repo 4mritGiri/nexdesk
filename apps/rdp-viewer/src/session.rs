@@ -94,6 +94,11 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
     if let Some(d) = &spec.domain {
         builder = builder.with_domain(d.clone());
     }
+    // HiDPI: the desktop is as many pixels as the window shows (sharp); Windows scales its
+    // text and controls by the screen's factor so they are not tiny.
+    if spec.scale_percent > 100 {
+        builder = builder.with_desktop_scale_factor(spec.scale_percent);
+    }
     if spec.require_nla || spec.zero_trust {
         // Offer only CredSSP: a server without NLA fails the security negotiation instead of
         // falling back to the TLS + graphical login protocol.

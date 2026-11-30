@@ -76,6 +76,8 @@ impl RdpServerInputHandler for Input {
 
 struct Display {
     size: DesktopSize,
+    fps: u32,
+    scroll: bool,
 }
 
 struct Updates {
@@ -143,6 +145,8 @@ impl RdpServerDisplay for Display {
     async fn updates(&mut self) -> Result<Box<dyn RdpServerDisplayUpdates>> {
         let (tx, rx) = mpsc::channel(4);
         let (w, h) = (self.size.width, self.size.height);
+        let tick = Duration::from_micros(1_000_000 / u64::from(self.fps));
+        let scroll = self.scroll;
         tokio::spawn(async move {
             if tx
                 .send(bitmap(0, 0, w, h, paint(w, h, |x, y| pattern(x, y, w, h))))
@@ -155,8 +159,27 @@ impl RdpServerDisplay for Display {
             // a 48 px square sliding along the lower half
             let (sq, top) = (48u16, h / 2 + h / 4 - 24);
             let mut pos = 0u16;
+            let mut shift = 0u16;
             loop {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(tick).await;
+                if scroll {
+                    // the grid of the lower half moves up by 8 px, sent as 64x64 tiles
+                    shift = (shift + 8) % 64;
+                    let mut y = h / 2;
+                    while y < h {
+                        let th = 64.min(h - y);
+                        let mut x = 0;
+                        while x < w {
+                            let tw = 64.min(w - x);
+                            let tile = paint(tw, th, |dx, dy| pattern(x + dx, y + dy + shift, w, h));
+                            if tx.send(bitmap(x, y, tw, th, tile)).await.is_err() {
+                                return;
+                            }
+                            x += tw;
+                        }
+                        y += th;
+                    }
+                }
                 let old = pos;
                 pos = (pos + 16) % (w - sq);
                 let clear = paint(sq, sq, |x, y| pattern(old + x, top + y, w, h));
@@ -182,6 +205,11 @@ struct Args {
     files: Option<PathBuf>,
     slow_ms: u64,
     uploads: Option<PathBuf>,
+    /// Moves of the square per second (a busy screen for performance checks).
+    fps: u32,
+    /// Also repaint the lower half every tick in 64x64 tiles, like Windows sends a scrolling
+    /// page (hundreds of small updates per picture).
+    scroll: bool,
 }
 
 fn args() -> Result<Args> {
@@ -195,6 +223,8 @@ fn args() -> Result<Args> {
         files: None,
         slow_ms: 0,
         uploads: None,
+        fps: 10,
+        scroll: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -209,13 +239,15 @@ fn args() -> Result<Args> {
             "--files" => a.files = Some(v()?.into()),
             "--slow-ms" => a.slow_ms = v()?.parse().context("--slow-ms")?,
             "--uploads" => a.uploads = Some(v()?.into()),
+            "--scroll" => a.scroll = true,
+            "--fps" => a.fps = v()?.parse::<u32>().context("--fps")?.clamp(1, 240),
             other => bail!("unknown option {other}"),
         }
     }
     if a.port == 0 || a.cert.as_os_str().is_empty() || a.key.as_os_str().is_empty() {
         bail!(
             "usage: nexdesk-test-rdp --port N --cert C.pem --key K.pem [--user U --password P] \
-             [--nla] [--files DIR] [--slow-ms N] [--uploads DIR]"
+             [--nla] [--files DIR] [--slow-ms N] [--uploads DIR] [--fps N] [--scroll]"
         );
     }
     Ok(a)
@@ -247,6 +279,8 @@ async fn main() -> Result<()> {
                 width: 1280,
                 height: 720,
             },
+            fps: a.fps,
+            scroll: a.scroll,
         })
         .with_cliprdr_factory(Some(Box::new(clip::Factory {
             events: events.clone(),

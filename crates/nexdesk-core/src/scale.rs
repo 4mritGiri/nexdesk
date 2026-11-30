@@ -45,7 +45,10 @@ impl Fit {
     }
 }
 
-/// Nearest-neighbour blit of `src` (sw x sh) into `dst` (dw x dh), letterboxed.
+/// Blit `src` (sw x sh) into `dst` (dw x dh), aspect kept and letterboxed. Same size: a plain
+/// copy. Otherwise bilinear: each window pixel blends the four nearest remote pixels, so text
+/// stays readable when the picture is shrunk or enlarged (nearest-neighbour drops or doubles
+/// whole rows and columns, which breaks letters apart). Rows are split over the CPU cores.
 pub fn blit_fit(src: &[u32], sw: u32, sh: u32, dst: &mut [u32], dw: u32, dh: u32) {
     if src.len() < (sw as usize) * (sh as usize) || dst.len() < (dw as usize) * (dh as usize) {
         return;
@@ -53,25 +56,78 @@ pub fn blit_fit(src: &[u32], sw: u32, sh: u32, dst: &mut [u32], dw: u32, dh: u32
     let Some(fit) = Fit::new(sw, sh, dw, dh) else {
         return;
     };
-    dst[..(dw as usize) * (dh as usize)].fill(0);
-
-    let xmap: Vec<u32> = (0..fit.draw_w)
-        .map(|x| (((x as f64) / fit.scale) as u32).min(sw - 1))
-        .collect();
-
-    for y in 0..fit.draw_h {
-        let sy = (((y as f64) / fit.scale) as u32).min(sh - 1);
-        let srow = &src[(sy * sw) as usize..((sy + 1) * sw) as usize];
-        let drow_start = ((y + fit.off_y) * dw + fit.off_x) as usize;
-        let drow = &mut dst[drow_start..drow_start + fit.draw_w as usize];
-        if fit.draw_w == sw {
-            drow.copy_from_slice(srow);
-        } else {
-            for (d, &sx) in drow.iter_mut().zip(&xmap) {
-                *d = srow[sx as usize];
-            }
+    let dst = &mut dst[..(dw as usize) * (dh as usize)];
+    // black bars only where the picture does not cover
+    let (top, bottom) = (fit.off_y as usize, (fit.off_y + fit.draw_h) as usize);
+    dst[..top * dw as usize].fill(0);
+    dst[bottom * dw as usize..].fill(0);
+    let rows = &mut dst[top * dw as usize..bottom * dw as usize];
+    if fit.draw_w == sw && fit.draw_h == sh {
+        for (y, row) in rows.chunks_exact_mut(dw as usize).enumerate() {
+            let (l, r) = (fit.off_x as usize, (fit.off_x + fit.draw_w) as usize);
+            row[..l].fill(0);
+            row[r..].fill(0);
+            row[l..r].copy_from_slice(&src[y * sw as usize..(y + 1) * sw as usize]);
         }
+        return;
     }
+    let xs = taps(sw, fit.draw_w);
+    let ys = taps(sh, fit.draw_h);
+    let line = dw as usize;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 8);
+    let band = (fit.draw_h as usize).div_ceil(threads).max(16);
+    std::thread::scope(|scope| {
+        for (b, chunk) in rows.chunks_mut(band * line).enumerate() {
+            let (xs, ys) = (&xs, &ys);
+            scope.spawn(move || {
+                for (i, row) in chunk.chunks_exact_mut(line).enumerate() {
+                    let (y0, fy) = ys[b * band + i];
+                    let y1 = (y0 + 1).min(sh - 1);
+                    let r0 = &src[(y0 * sw) as usize..((y0 + 1) * sw) as usize];
+                    let r1 = &src[(y1 * sw) as usize..((y1 + 1) * sw) as usize];
+                    let (l, r) = (fit.off_x as usize, (fit.off_x + fit.draw_w) as usize);
+                    row[..l].fill(0);
+                    row[r..].fill(0);
+                    for (d, &(x0, fx)) in row[l..r].iter_mut().zip(xs) {
+                        let x1 = (x0 + 1).min(sw - 1) as usize;
+                        let x0 = x0 as usize;
+                        *d = blend4(r0[x0], r0[x1], r1[x0], r1[x1], fx, fy);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// For each of `dst` output positions: the first source position and the weight (0..=256) of
+/// the next one, sampling at pixel centres.
+fn taps(src: u32, dst: u32) -> Vec<(u32, u32)> {
+    let k = f64::from(src) / f64::from(dst);
+    (0..dst)
+        .map(|i| {
+            let c = ((f64::from(i) + 0.5) * k - 0.5).clamp(0.0, f64::from(src - 1));
+            let i0 = c.floor();
+            (i0 as u32, ((c - i0) * 256.0).round() as u32)
+        })
+        .collect()
+}
+
+/// Bilinear blend of four `0x00RRGGBB` pixels; `fx`, `fy` are the weights (0..=256) of the
+/// right and lower ones.
+#[inline]
+fn blend4(a: u32, b: u32, c: u32, d: u32, fx: u32, fy: u32) -> u32 {
+    let (gx, gy) = (256 - fx, 256 - fy);
+    let mut out = 0;
+    for shift in [0u32, 8, 16] {
+        let ch = |p: u32| (p >> shift) & 0xff;
+        let top = ch(a) * gx + ch(b) * fx;
+        let bot = ch(c) * gx + ch(d) * fx;
+        let v = (top * gy + bot * fy + (1 << 15)) >> 16;
+        out |= v.min(255) << shift;
+    }
+    out
 }
 
 // ---------------------------------------------------------------- actual size (1:1) with panning
@@ -239,6 +295,34 @@ mod tests {
     }
 
     #[test]
+    fn shrinking_blends_instead_of_dropping_lines() {
+        // a 1-pixel black line on white, shrunk to 95 %: nearest-neighbour would either keep
+        // it at full strength or drop it; blending keeps a grey trace of it
+        let (sw, sh) = (100u32, 100u32);
+        let mut src = vec![0x00ff_ffffu32; (sw * sh) as usize];
+        for x in 0..sw {
+            src[(50 * sw + x) as usize] = 0;
+        }
+        let (dw, dh) = (95u32, 95u32);
+        let mut dst = vec![0u32; (dw * dh) as usize];
+        blit_fit(&src, sw, sh, &mut dst, dw, dh);
+        let darkest = (0..dh)
+            .map(|y| dst[(y * dw + 40) as usize] & 0xff)
+            .min()
+            .unwrap();
+        assert!(darkest < 200, "the line is still visible ({darkest})");
+        // flat colour stays exactly that colour
+        assert!(dst[0] == 0x00ff_ffff && dst[(dw * dh - 1) as usize] == 0x00ff_ffff);
+    }
+
+    #[test]
+    fn blend_weights() {
+        assert_eq!(blend4(0x00ff_0000, 0, 0, 0, 0, 0), 0x00ff_0000);
+        assert_eq!(blend4(0, 0x0000_00ff, 0, 0, 256, 0), 0x0000_00ff);
+        assert_eq!(blend4(0x00ff_ffff, 0, 0x00ff_ffff, 0, 128, 128) & 0xff, 0x80);
+    }
+
+    #[test]
     fn zero_sizes_are_none() {
         assert!(Fit::new(0, 1, 1, 1).is_none());
         assert!(Fit::new(1, 1, 0, 1).is_none());
@@ -249,11 +333,12 @@ mod tests {
         let src = [1u32, 2, 3, 4]; // 2x2
         let mut dst = vec![9u32; 4 * 6]; // 4 wide, 6 tall => scale 2, draw 4x4, bars of 1 row
         blit_fit(&src, 2, 2, &mut dst, 4, 6);
+        // bars stay black
         assert_eq!(&dst[0..4], &[0, 0, 0, 0]);
-        assert_eq!(&dst[4..8], &[1, 1, 2, 2]);
-        assert_eq!(&dst[8..12], &[1, 1, 2, 2]);
-        assert_eq!(&dst[12..16], &[3, 3, 4, 4]);
         assert_eq!(&dst[20..24], &[0, 0, 0, 0]);
+        // the corners keep the source corners; pixels between them blend their neighbours
+        assert_eq!((dst[4], dst[7], dst[16], dst[19]), (1, 2, 3, 4));
+        assert!(dst[4..20].iter().all(|&p| (1..=4).contains(&p)));
     }
 
     #[test]

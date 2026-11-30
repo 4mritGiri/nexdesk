@@ -45,6 +45,9 @@ pub struct Spec {
     pub vpn: String,
     /// Take the VPN down after the session if this window brought it up.
     pub vpn_down_after: bool,
+    /// The screen's scale in percent (125 for 125 %), so Windows draws text and controls at
+    /// that size; 0 = not known. Set by the window, not passed between processes.
+    pub scale_percent: u32,
 }
 
 fn esc(s: &str) -> String {
@@ -161,6 +164,7 @@ impl Spec {
                         .filter(|u| nexdesk_core::vpn::valid_uuid(u))
                         .unwrap_or_default(),
                     vpn_down_after: flag("vpn_down_after"),
+                    scale_percent: 0,
                 });
             }
             if let Some((k, v)) = line.split_once('=') {
@@ -427,6 +431,7 @@ mod tests {
             ssh_tunnel: "gw".into(),
             vpn: String::new(),
             vpn_down_after: false,
+            scale_percent: 0,
             profile: "My PC".into(),
         };
         let text = s.encode();

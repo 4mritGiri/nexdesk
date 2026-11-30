@@ -14,7 +14,7 @@ use crate::{
 use super::App;
 
 /// Height of NexDesk's own header bar, in logical pixels.
-const HEADER_H: i32 = 40;
+pub(super) const HEADER_H: i32 = 40;
 
 /// Width of the band along the window border that resizes the undecorated window.
 const RESIZE_BAND: i32 = 6;

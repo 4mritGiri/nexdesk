@@ -98,8 +98,9 @@ pub struct Options {
 /// The viewer window and its session tabs.
 pub struct App {
     // ---- window
-    /// Logical size the window opens with.
-    initial_size: (u32, u32),
+    /// Logical size this connection's window was last left at (else it opens at the size of
+    /// the remote desktop plus the header, in screen pixels, so the picture is shown 1:1).
+    initial_size: Option<(u32, u32)>,
     window: Option<Arc<Window>>,
     context: Option<softbuffer::Context<Arc<Window>>>,
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
@@ -134,6 +135,8 @@ pub struct App {
     files_open: bool,
     /// Files are being dragged over the window.
     drop_hover: bool,
+    /// Drawing time per step (`NEXDESK_PERF=1`).
+    perf: Option<render::DrawPerf>,
     files_scroll: i32,
     files_hover: PanelHit,
     card_close_hot: bool,
@@ -168,10 +171,7 @@ pub struct App {
 impl App {
     pub fn new(options: Options, first: Spec) -> Self {
         // The size this connection's window was last left at, else the desktop size.
-        let initial_size = nexdesk_core::winsize::load(&first.profile)
-            .map_or((u32::from(first.width), u32::from(first.height)), |g| {
-                (g.width, g.height)
-            });
+        let initial_size = nexdesk_core::winsize::load(&first.profile).map(|g| (g.width, g.height));
         let mut toolbar = Toolbar::new(String::new());
         toolbar.load_place(); // where the user last left the full-screen bar
 
@@ -198,6 +198,7 @@ impl App {
             toast: None,
             files_open: false,
             drop_hover: false,
+            perf: render::DrawPerf::from_env(),
             files_scroll: 0,
             files_hover: PanelHit::None,
             card_close_hot: false,

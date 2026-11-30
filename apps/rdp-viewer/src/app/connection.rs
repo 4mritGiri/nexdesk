@@ -68,6 +68,7 @@ impl App {
     /// Handle output of the visible session.
     pub(super) fn handle_rdp(&mut self, el: &ActiveEventLoop, event: RdpOutputEvent) {
         match event {
+            RdpOutputEvent::Frame(shared) => self.on_shared_frame(&shared),
             RdpOutputEvent::Image {
                 buffer,
                 width,
@@ -111,8 +112,42 @@ impl App {
         }
     }
 
+    /// The remote picture changed: copy it out of the engine's shared frame (into the
+    /// existing buffer when the size is unchanged, so nothing is allocated per picture).
+    fn on_shared_frame(&mut self, shared: &ironrdp_client::rdp::SharedFrame) {
+        // cleared before reading: a change made meanwhile is announced again
+        shared.pending.store(false, Ordering::Release);
+        let px = shared.pixels.lock().unwrap_or_else(|p| p.into_inner());
+        let (w, h) = (u32::from(px.width), u32::from(px.height));
+        if w == 0 || h == 0 || px.buf.len() != (w * h) as usize {
+            return;
+        }
+        match &mut self.session.frame {
+            Some(f) if f.w == w && f.h == h => f.buf.copy_from_slice(&px.buf),
+            slot => {
+                *slot = Some(Frame {
+                    buf: px.buf.clone(),
+                    w,
+                    h,
+                })
+            }
+        }
+        drop(px);
+        self.after_new_picture();
+    }
+
     /// A new remote picture.
     fn on_image(&mut self, buffer: Vec<u32>, width: NonZeroU16, height: NonZeroU16) {
+        self.session.frame = Some(Frame {
+            buf: buffer,
+            w: u32::from(width.get()),
+            h: u32::from(height.get()),
+        });
+        self.after_new_picture();
+    }
+
+    /// Bookkeeping for a new picture (first picture, reconnects, frame counter), then draw.
+    fn after_new_picture(&mut self) {
         if self.session.max_fps == 0 {
             self.session.live.frames += 1; // with a limit, drawn pictures are counted instead
         }
@@ -124,11 +159,6 @@ impl App {
             self.session.connected_logged = true;
             self.log_connection(Level::Info, "Connected", "");
         }
-        self.session.frame = Some(Frame {
-            buf: buffer,
-            w: u32::from(width.get()),
-            h: u32::from(height.get()),
-        });
         self.present_frame();
     }
 

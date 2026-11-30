@@ -14,7 +14,7 @@ key Return
 wait-new-window 30
 settle
 shot 02-trust-certificate
-click 578 483
+click 578 503
 expect-log connected 20000
 # the white bar of the test pattern: the picture really arrived
 expect-color 100 200 f2f2f2 30000

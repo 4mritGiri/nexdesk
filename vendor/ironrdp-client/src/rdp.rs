@@ -50,6 +50,11 @@ use crate::config::{Config, RDCleanPathConfig, Transport};
 
 #[derive(Debug)]
 pub enum RdpOutputEvent {
+    /// NexDesk patch: the remote picture changed. The pixels are in the shared frame, which is
+    /// updated in place (only the changed area is converted); this event is sent again only
+    /// after the window has picked the last one up ([`SharedFrame::pending`]), so a slow window
+    /// never builds a queue of whole-desktop copies and always shows the newest picture.
+    Frame(Arc<SharedFrame>),
     Image {
         buffer: Vec<u32>,
         width: NonZeroU16,
@@ -69,6 +74,53 @@ pub enum RdpOutputEvent {
     },
     PointerBitmap(Arc<DecodedPointer>),
     Terminated(SessionResult<GracefulDisconnectReason>),
+}
+
+/// NexDesk patch: the remote picture shared between the protocol engine and the window.
+#[derive(Debug, Default)]
+pub struct SharedFrame {
+    pub pixels: std::sync::Mutex<FramePixels>,
+    /// Set when a [`RdpOutputEvent::Frame`] is on its way; the window clears it *before* it
+    /// reads the pixels, so a change made while it reads is announced again.
+    pub pending: core::sync::atomic::AtomicBool,
+}
+
+/// `0x00RRGGBB` pixels, row by row.
+#[derive(Debug, Default)]
+pub struct FramePixels {
+    pub buf: Vec<u32>,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl SharedFrame {
+    /// Copy the area `r` (inclusive) of `image` in, or all of it when the size changed.
+    fn update(&self, image: &DecodedImage, r: &ironrdp_pdu::geometry::InclusiveRectangle) {
+        let (w, h) = (image.width(), image.height());
+        let mut px = self.pixels.lock().unwrap_or_else(|p| p.into_inner());
+        let full = px.width != w || px.height != h;
+        if full {
+            px.width = w;
+            px.height = h;
+            px.buf.clear();
+            px.buf.resize(usize::from(w) * usize::from(h), 0);
+        }
+        let (x0, y0, x1, y1) = if full {
+            (0, 0, w, h)
+        } else {
+            (r.left.min(w), r.top.min(h), r.right.saturating_add(1).min(w), r.bottom.saturating_add(1).min(h))
+        };
+        let (bpp, stride) = (image.bytes_per_pixel(), image.stride());
+        let data = image.data();
+        for y in usize::from(y0)..usize::from(y1) {
+            let row = y * stride;
+            let src = &data[row + usize::from(x0) * bpp..row + usize::from(x1) * bpp];
+            let dst = &mut px.buf[y * usize::from(w) + usize::from(x0)..y * usize::from(w) + usize::from(x1)];
+            for (d, p) in dst.iter_mut().zip(src.chunks_exact(bpp)) {
+                *d = u32::from_be_bytes([0, p[0], p[1], p[2]]);
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -870,6 +922,7 @@ async fn active_session(
     let (mut reader, mut writer) = split_tokio_framed(framed);
     let desktop_size = connection_result.desktop_size;
     let mut image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
+    let shared = Arc::new(SharedFrame::default());
 
     // We retain the factory to drive the Deactivation-Reactivation Sequence locally.
     let activation_factory = connection_result.activation_factory;
@@ -1048,27 +1101,19 @@ async fn active_session(
                         .await
                         .map_err(|e| ironrdp_session::custom_err!("write response", e))?
                 }
-                ActiveStageOutput::GraphicsUpdate(_region) => {
-                    let buffer: Vec<u32> = image
-                        .data()
-                        .chunks_exact(4)
-                        .map(|pixel| {
-                            let r = pixel[0];
-                            let g = pixel[1];
-                            let b = pixel[2];
-                            u32::from_be_bytes([0, r, g, b])
-                        })
-                        .collect();
-                    output_event_sender
-                        .send(RdpOutputEvent::Image {
-                            buffer,
-                            width: NonZeroU16::new(image.width())
-                                .ok_or_else(|| ironrdp_session::general_err!("width is zero"))?,
-                            height: NonZeroU16::new(image.height())
-                                .ok_or_else(|| ironrdp_session::general_err!("height is zero"))?,
-                        })
-                        .await
-                        .map_err(|e| ironrdp_session::custom_err!("output_event_sender", e))?;
+                ActiveStageOutput::GraphicsUpdate(region) => {
+                    // NexDesk patch: update the shared picture in place and announce it only
+                    // when the window has taken the previous announcement.
+                    if image.width() == 0 || image.height() == 0 {
+                        continue;
+                    }
+                    shared.update(&image, &region);
+                    if !shared.pending.swap(true, core::sync::atomic::Ordering::AcqRel) {
+                        output_event_sender
+                            .send(RdpOutputEvent::Frame(Arc::clone(&shared)))
+                            .await
+                            .map_err(|e| ironrdp_session::custom_err!("output_event_sender", e))?;
+                    }
                 }
                 ActiveStageOutput::PointerDefault => {
                     output_event_sender
