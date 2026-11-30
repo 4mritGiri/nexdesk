@@ -24,7 +24,6 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "Portable RDP client engine without GPU acceleration"
-homepage = "https://github.com/Devolutions/IronRDP"
 readme = "README.md"
 keywords = [
     "rdp",
@@ -84,7 +83,7 @@ sound = [
 [lib]
 name = "ironrdp_client"
 path = "src/lib.rs"
-test = false
+test = true
 doctest = false
 
 [dependencies.anyhow]
@@ -127,6 +126,9 @@ version = "0.6"
 
 [dependencies.ironrdp-egfx]
 version = "0.5"
+# NexDesk: H.264 through Cisco's prebuilt OpenH264, loaded at run time when installed (its
+# licence covers the patents; the loader only accepts Cisco's release hashes)
+features = ["openh264-libloading"]
 
 [dependencies.ironrdp-graphics]
 version = "0.11"
@@ -316,3 +318,9 @@ unused_lifetimes = "warn"
 unused_macro_rules = "warn"
 unused_qualifications = "warn"
 unused_unsafe = "warn"
+
+# NexDesk: the H.264 round-trip test encodes with the same Cisco library it decodes with
+[dev-dependencies.openh264]
+version = "0.9"
+default-features = false
+features = ["libloading"]

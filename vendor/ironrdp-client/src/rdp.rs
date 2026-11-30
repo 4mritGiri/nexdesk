@@ -401,9 +401,13 @@ fn build_connector(
         .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
         .with_dynamic_channel(EchoClient::new());
     if config.connector.support_dyn_vc_gfx_protocol {
+        let decoder = crate::h264::load();
+        let handler = GfxHandler {
+            h264: decoder.is_some(),
+        };
         drdynvc = drdynvc.with_dynamic_channel(ironrdp_egfx::client::GraphicsPipelineClient::new(
-            Box::new(GfxHandler),
-            None,
+            Box::new(handler),
+            decoder,
         ));
     }
 
@@ -1222,40 +1226,49 @@ async fn active_session(
 }
 
 /// NexDesk patch: graphics pipeline capabilities (see `capabilities`).
-struct GfxHandler;
+struct GfxHandler {
+    /// A Cisco OpenH264 decoder was loaded (see `h264.rs`).
+    h264: bool,
+}
+
 impl ironrdp_egfx::client::GraphicsPipelineHandler for GfxHandler {
-    /// No H.264 decoder yet: offer the modern versions with AVC switched off. (The stock
-    /// list implies AVC in every 10.x set, which is filtered out without a decoder and
-    /// leaves only 8.0, so servers fell back to their oldest codecs.)
+    /// With H.264: every version with AVC (the client itself drops the AVC444 sets when the
+    /// decoder cannot return YUV planes). Without it: the modern versions with AVC switched
+    /// off. The stock list implies AVC in every 10.x set; without a decoder those are all
+    /// filtered out and only 8.0 is left, so servers fell back to their oldest codecs.
     fn capabilities(&self) -> Vec<ironrdp_egfx::pdu::CapabilitySet> {
         use ironrdp_egfx::pdu::{
             CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitiesV10Flags,
             CapabilitiesV81Flags, CapabilitiesV8Flags, CapabilitySet,
         };
+        let on = self.h264;
+        let v107 = if on { CapabilitiesV107Flags::empty() } else { CapabilitiesV107Flags::AVC_DISABLED };
+        let v104 = if on { CapabilitiesV104Flags::empty() } else { CapabilitiesV104Flags::AVC_DISABLED };
+        let v103 = if on { CapabilitiesV103Flags::empty() } else { CapabilitiesV103Flags::AVC_DISABLED };
+        let v10 = if on { CapabilitiesV10Flags::empty() } else { CapabilitiesV10Flags::AVC_DISABLED };
+        let v81 = if on { CapabilitiesV81Flags::AVC420_ENABLED } else { CapabilitiesV81Flags::empty() };
         vec![
             CapabilitySet::V10_7 {
-                flags: CapabilitiesV107Flags::SMALL_CACHE | CapabilitiesV107Flags::AVC_DISABLED,
+                flags: CapabilitiesV107Flags::SMALL_CACHE | v107,
             },
             CapabilitySet::V10_6 {
-                flags: CapabilitiesV104Flags::SMALL_CACHE | CapabilitiesV104Flags::AVC_DISABLED,
+                flags: CapabilitiesV104Flags::SMALL_CACHE | v104,
             },
             CapabilitySet::V10_5 {
-                flags: CapabilitiesV104Flags::SMALL_CACHE | CapabilitiesV104Flags::AVC_DISABLED,
+                flags: CapabilitiesV104Flags::SMALL_CACHE | v104,
             },
             CapabilitySet::V10_4 {
-                flags: CapabilitiesV104Flags::SMALL_CACHE | CapabilitiesV104Flags::AVC_DISABLED,
+                flags: CapabilitiesV104Flags::SMALL_CACHE | v104,
             },
-            CapabilitySet::V10_3 {
-                flags: CapabilitiesV103Flags::AVC_DISABLED,
-            },
+            CapabilitySet::V10_3 { flags: v103 },
             CapabilitySet::V10_2 {
-                flags: CapabilitiesV10Flags::SMALL_CACHE | CapabilitiesV10Flags::AVC_DISABLED,
+                flags: CapabilitiesV10Flags::SMALL_CACHE | v10,
             },
             CapabilitySet::V10 {
-                flags: CapabilitiesV10Flags::SMALL_CACHE | CapabilitiesV10Flags::AVC_DISABLED,
+                flags: CapabilitiesV10Flags::SMALL_CACHE | v10,
             },
             CapabilitySet::V8_1 {
-                flags: CapabilitiesV81Flags::SMALL_CACHE,
+                flags: CapabilitiesV81Flags::SMALL_CACHE | v81,
             },
             CapabilitySet::V8 {
                 flags: CapabilitiesV8Flags::SMALL_CACHE,
@@ -1274,7 +1287,7 @@ mod gfx_caps_tests {
     /// the sets NexDesk offers must reach the server, or it only sees the oldest one (8.0).
     #[test]
     fn every_offered_set_is_advertised_without_h264() {
-        let mut gfx = GraphicsPipelineClient::new(Box::new(super::GfxHandler), None);
+        let mut gfx = GraphicsPipelineClient::new(Box::new(super::GfxHandler { h264: false }), None);
         let messages = gfx.start(1).expect("start");
         assert_eq!(messages.len(), 1);
         let mut buf = vec![0u8; ironrdp_core::Encode::size(&*messages[0])];

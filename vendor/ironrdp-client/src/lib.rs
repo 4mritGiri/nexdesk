@@ -14,4 +14,5 @@ pub mod rdp;
 #[cfg(all(windows, feature = "clipboard"))]
 mod clipboard;
 
+mod h264;
 mod ws;
