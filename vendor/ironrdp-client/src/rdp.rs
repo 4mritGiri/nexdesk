@@ -397,9 +397,6 @@ fn build_connector(
     // NexDesk patch: the graphics pipeline (MS-RDPEGFX). The session composites what it
     // decodes into the same image as plain bitmap updates, so the rest of the engine and the
     // window stay unchanged. GNOME Remote Desktop requires it; Windows uses it when offered.
-    struct GfxHandler;
-    impl ironrdp_egfx::client::GraphicsPipelineHandler for GfxHandler {}
-
     let mut drdynvc = ironrdp_dvc::DrdynvcClient::new()
         .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
         .with_dynamic_channel(EchoClient::new());
@@ -1222,4 +1219,70 @@ async fn active_session(
     };
 
     Ok(RdpControlFlow::TerminatedGracefully(disconnect_reason))
+}
+
+/// NexDesk patch: graphics pipeline capabilities (see `capabilities`).
+struct GfxHandler;
+impl ironrdp_egfx::client::GraphicsPipelineHandler for GfxHandler {
+    /// No H.264 decoder yet: offer the modern versions with AVC switched off. (The stock
+    /// list implies AVC in every 10.x set, which is filtered out without a decoder and
+    /// leaves only 8.0, so servers fell back to their oldest codecs.)
+    fn capabilities(&self) -> Vec<ironrdp_egfx::pdu::CapabilitySet> {
+        use ironrdp_egfx::pdu::{
+            CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitiesV10Flags,
+            CapabilitiesV81Flags, CapabilitiesV8Flags, CapabilitySet,
+        };
+        vec![
+            CapabilitySet::V10_7 {
+                flags: CapabilitiesV107Flags::SMALL_CACHE | CapabilitiesV107Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_6 {
+                flags: CapabilitiesV104Flags::SMALL_CACHE | CapabilitiesV104Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_5 {
+                flags: CapabilitiesV104Flags::SMALL_CACHE | CapabilitiesV104Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_4 {
+                flags: CapabilitiesV104Flags::SMALL_CACHE | CapabilitiesV104Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_3 {
+                flags: CapabilitiesV103Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_2 {
+                flags: CapabilitiesV10Flags::SMALL_CACHE | CapabilitiesV10Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10 {
+                flags: CapabilitiesV10Flags::SMALL_CACHE | CapabilitiesV10Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V8_1 {
+                flags: CapabilitiesV81Flags::SMALL_CACHE,
+            },
+            CapabilitySet::V8 {
+                flags: CapabilitiesV8Flags::SMALL_CACHE,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod gfx_caps_tests {
+    use ironrdp_dvc::DvcProcessor as _;
+    use ironrdp_egfx::client::GraphicsPipelineClient;
+    use ironrdp_egfx::pdu::GfxPdu;
+
+    /// Without an H.264 decoder every set that implies AVC is dropped before it is sent; all
+    /// the sets NexDesk offers must reach the server, or it only sees the oldest one (8.0).
+    #[test]
+    fn every_offered_set_is_advertised_without_h264() {
+        let mut gfx = GraphicsPipelineClient::new(Box::new(super::GfxHandler), None);
+        let messages = gfx.start(1).expect("start");
+        assert_eq!(messages.len(), 1);
+        let mut buf = vec![0u8; ironrdp_core::Encode::size(&*messages[0])];
+        ironrdp_core::Encode::encode(&*messages[0], &mut ironrdp_core::WriteCursor::new(&mut buf))
+            .expect("encode");
+        match ironrdp_core::decode::<GfxPdu>(&buf).expect("decode") {
+            GfxPdu::CapabilitiesAdvertise(pdu) => assert_eq!(pdu.0.len(), 9, "all sets advertised"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }
