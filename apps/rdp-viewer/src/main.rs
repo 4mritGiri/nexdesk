@@ -46,6 +46,7 @@ OPTIONS:
   --color-depth BITS     16 or 32 (default: from --perf; 15 and 24 are rounded)
   --max-fps N            draw at most N frames a second (default: no limit)
   --optimize MODE        auto | text (sharp, lossless) | motion (smooth, lossy)
+  --audio MODE           here (play the remote sound on this computer, default) | off
   --ssh-tunnel JUMP      reach the server through SSH: [user@]host[:port] (keys/agent only)
   --vpn UUID             bring this NetworkManager VPN up first (never connects without it)
   --vpn-down-after       take that VPN down after the session if NexDesk brought it up
@@ -89,6 +90,7 @@ struct Args {
     color_depth: Option<u8>,
     max_fps: u8,
     optimize: Option<nexdesk_core::profiles::Optimize>,
+    audio: Option<nexdesk_core::profiles::Audio>,
     ssh_tunnel: Option<String>,
     vpn: Option<String>,
     vpn_down_after: bool,
@@ -127,6 +129,7 @@ fn parse_args() -> Result<Option<Args>> {
         color_depth: None,
         max_fps: 0,
         optimize: None,
+        audio: None,
         ssh_tunnel: None,
         vpn: None,
         vpn_down_after: false,
@@ -161,6 +164,12 @@ fn parse_args() -> Result<Option<Args>> {
                 a.color_depth = Some(v);
             }
             "--max-fps" => a.max_fps = val("--max-fps")?.parse().context("--max-fps")?,
+            "--audio" => {
+                let v = val("--audio")?;
+                a.audio = Some(
+                    nexdesk_core::profiles::Audio::parse(&v).context("--audio: use here or off")?,
+                );
+            }
             "--optimize" => {
                 let v = val("--optimize")?;
                 a.optimize = Some(
@@ -297,6 +306,11 @@ fn main() -> Result<()> {
                 .unwrap_or(0)
         }),
         max_fps: args.max_fps,
+        audio: args.audio.unwrap_or_else(|| {
+            file.get_int("audiomode")
+                .and_then(nexdesk_core::profiles::Audio::from_mstsc)
+                .unwrap_or_default()
+        }),
         optimize: args.optimize.unwrap_or_else(|| {
             file.get_str("nexdesk optimize")
                 .and_then(nexdesk_core::profiles::Optimize::parse)

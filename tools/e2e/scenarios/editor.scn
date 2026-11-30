@@ -1,0 +1,22 @@
+# The connection editor: Advanced settings including Picture and Sound.
+wait-window
+click 92 113
+expect-change 2000
+settle
+shot 01-connections
+click 1018 93
+expect-change 2000
+settle
+shot 02-new-connection
+# Sound is on for a new connection; it toggles
+click 646 467
+expect-change 1500
+wait 200
+shot 03-sound-off
+click 646 467
+expect-change 1500
+# Cancel closes without saving
+click 704 582
+expect-change 2000
+settle
+shot 04-closed

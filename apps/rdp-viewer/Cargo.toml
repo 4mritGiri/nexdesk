@@ -9,6 +9,11 @@ license.workspace = true
 name = "nexdesk-rdp"
 path = "src/main.rs"
 
+[features]
+default = []
+# Remote sound through cpal (ALSA on Linux; building needs libasound2-dev)
+sound = ["ironrdp-client/sound"]
+
 [dependencies]
 fontdue = "0.9"
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }

@@ -299,6 +299,8 @@ pub struct Editor {
     max_fps: u8,
     /// Sharp text or smooth motion.
     optimize: nexdesk_core::profiles::Optimize,
+    /// Where the remote sound plays.
+    audio: nexdesk_core::profiles::Audio,
     /// SSH jump host `[user@]host[:port]`.
     ssh: Entity<TextInput>,
     /// NetworkManager VPN (UUID) brought up first; empty = none.

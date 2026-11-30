@@ -94,6 +94,12 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
     if let Some(d) = &spec.domain {
         builder = builder.with_domain(d.clone());
     }
+    // Remote sound (RDPSND). "Leave on the remote computer" needs a client-info flag IronRDP
+    // does not send yet, so it plays nowhere, like Off.
+    #[cfg(feature = "sound")]
+    {
+        builder = builder.with_sound(spec.audio == nexdesk_core::profiles::Audio::Here);
+    }
     // HiDPI: the desktop is as many pixels as the window shows (sharp); Windows scales its
     // text and controls by the screen's factor so they are not tiny.
     if spec.scale_percent > 100 {

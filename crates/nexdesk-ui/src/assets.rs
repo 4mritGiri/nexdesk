@@ -18,6 +18,7 @@ macro_rules! icons {
 }
 
 icons!(
+    "volume",
     "connections",
     "list-checks",
     "square-check",

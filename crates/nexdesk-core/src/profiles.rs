@@ -85,6 +85,65 @@ pub fn normalize_depth(v: i64) -> Option<u8> {
         _ => None,
     }
 }
+/// Where the remote computer's sound plays (mstsc `audiomode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Audio {
+    /// On this computer (`audiomode:i:0`).
+    #[default]
+    Here,
+    /// On the remote computer's own speakers (`audiomode:i:1`).
+    Remote,
+    /// Nowhere (`audiomode:i:2`).
+    Off,
+}
+
+impl Audio {
+    pub const ALL: [Audio; 3] = [Audio::Here, Audio::Remote, Audio::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Audio::Here => "Play on this computer",
+            Audio::Remote => "Leave on the remote computer",
+            Audio::Off => "Off",
+        }
+    }
+
+    pub fn cli(self) -> &'static str {
+        match self {
+            Audio::Here => "here",
+            Audio::Remote => "remote",
+            Audio::Off => "off",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "here" | "local" | "" => Some(Audio::Here),
+            "remote" | "server" => Some(Audio::Remote),
+            "off" | "none" => Some(Audio::Off),
+            _ => None,
+        }
+    }
+
+    /// mstsc's `audiomode` number.
+    pub fn mstsc(self) -> i64 {
+        match self {
+            Audio::Here => 0,
+            Audio::Remote => 1,
+            Audio::Off => 2,
+        }
+    }
+
+    pub fn from_mstsc(v: i64) -> Option<Self> {
+        match v {
+            0 => Some(Audio::Here),
+            1 => Some(Audio::Remote),
+            2 => Some(Audio::Off),
+            _ => None,
+        }
+    }
+}
+
 /// What the picture is tuned for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Optimize {
@@ -160,6 +219,8 @@ pub struct Profile {
     pub color_depth: u8,
     /// Sharp text or smooth motion.
     pub optimize: Optimize,
+    /// Where the remote sound plays.
+    pub audio: Audio,
     /// Highest frame rate the session window draws (0 = no limit).
     pub max_fps: u8,
     /// SSH jump host `[user@]host[:port]`; empty = connect directly.
@@ -199,6 +260,7 @@ impl Default for Profile {
             favorite: false,
             color_depth: 0,
             optimize: Optimize::Auto,
+            audio: Audio::Here,
             max_fps: 0,
             ssh_tunnel: String::new(),
             vpn: String::new(),
@@ -243,6 +305,10 @@ impl Profile {
             optimize: f
                 .get_str("nexdesk optimize")
                 .and_then(Optimize::parse)
+                .unwrap_or_default(),
+            audio: f
+                .get_int("audiomode")
+                .and_then(Audio::from_mstsc)
                 .unwrap_or_default(),
             max_fps: f
                 .get_int("nexdesk max fps")
@@ -318,6 +384,7 @@ impl Profile {
         if self.optimize != Optimize::Auto {
             s.push_str(&format!("nexdesk optimize:s:{}\r\n", self.optimize.cli()));
         }
+        s.push_str(&format!("audiomode:i:{}\r\n", self.audio.mstsc()));
         if crate::vpn::valid_uuid(&self.vpn) {
             s.push_str(&format!("nexdesk vpn:s:{}\r\n", self.vpn));
             if self.vpn_down_after {
@@ -478,6 +545,7 @@ mod tests {
             color_depth: 32,
             max_fps: 30,
             optimize: Optimize::Text,
+            audio: Audio::Remote,
             ssh_tunnel: "ops@bastion.corp:2222".into(),
             vpn: "cdadd5f1-9bc1-3762-98d0-691916c55880".into(),
             vpn_down_after: true,
@@ -495,6 +563,10 @@ mod tests {
         assert!(imported.ssh_tunnel.is_empty() && imported.vpn.is_empty());
         assert_eq!((imported.color_depth, imported.max_fps), (32, 30));
         assert_eq!(imported.optimize, Optimize::Text);
+        assert_eq!(imported.audio, Audio::Remote);
+        // mstsc's own numbers are understood
+        let f = RdpFile::parse("full address:s:h\r\naudiomode:i:2\r\n");
+        assert_eq!(Profile::from_rdp("x", &f).audio, Audio::Off);
         // mstsc writes 24; the engine only does 16 and 32
         let f = RdpFile::parse("full address:s:h\r\nsession bpp:i:24\r\n");
         assert_eq!(Profile::from_rdp("x", &f).color_depth, 32);

@@ -93,7 +93,10 @@ mod tests {
             .flat_map(|i| if i % w < w / 2 { [220u8, 30, 30] } else { [30u8, 30, 220] })
             .collect();
         let api = openh264::OpenH264API::from_blob_path(&lib).expect("Cisco OpenH264");
-        let mut enc = openh264::encoder::Encoder::with_api_config(api, Default::default()).expect("encoder");
+        // `EncoderConfig::default()` leaves the bitrate at 0, which OpenH264 refuses
+        let config = openh264::encoder::EncoderConfig::new()
+            .bitrate(openh264::encoder::BitRate::from_bps(1_000_000));
+        let mut enc = openh264::encoder::Encoder::with_api_config(api, config).expect("encoder");
         let yuv = openh264::formats::YUVBuffer::from_rgb8_source(openh264::formats::RgbSliceU8::new(&rgb, (w, h)));
         let stream = enc.encode(&yuv).expect("encode").to_vec();
 

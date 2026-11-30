@@ -105,6 +105,7 @@ impl NexDeskApp {
             color_depth: p.color_depth,
             max_fps: p.max_fps,
             optimize: p.optimize,
+            audio: p.audio,
             ssh,
             vpn: p.vpn.clone(),
             vpn_down_after: p.vpn_down_after,
@@ -222,6 +223,10 @@ impl NexDeskApp {
             match flag {
                 "clipboard" => ed.clipboard = !ed.clipboard,
                 "fullscreen" => ed.fullscreen = !ed.fullscreen,
+                "audio" => {
+                    use nexdesk_core::profiles::Audio;
+                    ed.audio = if ed.audio == Audio::Here { Audio::Off } else { Audio::Here };
+                }
                 "dynamic-resize" => ed.dynamic_resize = !ed.dynamic_resize,
                 "require-nla" => ed.require_nla = !ed.require_nla,
                 "zero-trust" => ed.zero_trust = !ed.zero_trust,
@@ -361,6 +366,7 @@ impl NexDeskApp {
             color_depth: ed.color_depth,
             max_fps: ed.max_fps,
             optimize: ed.optimize,
+            audio: ed.audio,
             ssh_tunnel: ed.ssh.read(cx).value().trim().to_string(),
             vpn: ed.vpn.clone(),
             vpn_down_after: ed.vpn_down_after && !ed.vpn.is_empty(),

@@ -39,6 +39,8 @@ pub struct Spec {
     pub max_fps: u8,
     /// Sharp text or smooth motion.
     pub optimize: nexdesk_core::profiles::Optimize,
+    /// Where the remote sound plays.
+    pub audio: nexdesk_core::profiles::Audio,
     /// SSH jump host `[user@]host[:port]` (empty = direct).
     pub ssh_tunnel: String,
     /// NetworkManager VPN (UUID) to bring up first (empty = none).
@@ -101,6 +103,7 @@ impl Spec {
         put("color_depth", &self.color_depth.to_string());
         put("max_fps", &self.max_fps.to_string());
         put("optimize", self.optimize.cli());
+        put("audio", self.audio.cli());
         put("ssh_tunnel", &self.ssh_tunnel);
         put("vpn", &self.vpn);
         put("vpn_down_after", b(self.vpn_down_after));
@@ -157,6 +160,7 @@ impl Spec {
                     max_fps: get("max_fps").parse().unwrap_or(0),
                     optimize: nexdesk_core::profiles::Optimize::parse(&get("optimize"))
                         .unwrap_or_default(),
+                    audio: nexdesk_core::profiles::Audio::parse(&get("audio")).unwrap_or_default(),
                     ssh_tunnel: Some(get("ssh_tunnel"))
                         .filter(|t| nexdesk_core::sshtunnel::parse(t).is_ok())
                         .unwrap_or_default(),
@@ -428,6 +432,7 @@ mod tests {
             color_depth: 16,
             max_fps: 30,
             optimize: nexdesk_core::profiles::Optimize::Text,
+            audio: nexdesk_core::profiles::Audio::Off,
             ssh_tunnel: "gw".into(),
             vpn: String::new(),
             vpn_down_after: false,

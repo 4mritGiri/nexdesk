@@ -580,6 +580,22 @@ pub(super) fn editor_dialog(
                                 Box::new(cx.listener(|this, _e, _w, cx| {
                                     this.toggle_editor_flag("fullscreen", cx);
                                 })),
+                            ))
+                            // "Leave on the remote computer" (mstsc audiomode 1) is kept for
+                            // imported files but not offered: IronRDP does not send the flag
+                            // for it yet, so it would play nowhere; unticking means Off.
+                            .child(form_icon_checkbox(
+                                "ed-audio",
+                                "volume",
+                                accent(),
+                                "Sound",
+                                "Hear the remote computer's sound on this computer. Untick to \
+                                 save bandwidth.",
+                                ed.audio == nexdesk_core::profiles::Audio::Here,
+                                true,
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_flag("audio", cx);
+                                })),
                             )),
                     )
                     .child(
@@ -655,6 +671,7 @@ pub(super) fn editor_dialog(
                                 })),
                                 opt_options,
                             ))
+
                             .child(form_icon_select(
                                 "ed-depth",
                                 "palette",
