@@ -114,7 +114,7 @@ impl PolicyVerifier {
     fn describe(der: &CertificateDer<'_>) -> String {
         use x509_cert::der::Decode;
         x509_cert::Certificate::from_der(der.as_ref())
-            .map(|c| c.tbs_certificate.subject.to_string())
+            .map(|c| c.tbs_certificate().subject().to_string())
             .unwrap_or_else(|_| "(unreadable subject)".into())
     }
 }

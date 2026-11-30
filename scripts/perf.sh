@@ -6,7 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PROFILE=${1:-release}; FPS=${2:-60}; SECS=${SECS:-10}
 flag=$([ "$PROFILE" = release ] && echo --release || true)
-cargo build -q $flag -p nexdesk-rdp -p nexdesk-test-rdp
+cargo build -q $flag -p nexdesk-rdp
+cargo build -q $flag --manifest-path tools/rdp-test-server/Cargo.toml --target-dir target
 BIN=target/$PROFILE
 # VIEWER_BIN: compare another build of nexdesk-rdp (e.g. the last commit) against this server
 VBIN=${VIEWER_BIN:-$BIN/nexdesk-rdp}

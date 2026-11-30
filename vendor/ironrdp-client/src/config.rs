@@ -1051,7 +1051,7 @@ impl ConfigBuilder {
     pub fn with_dvc<P, F>(mut self, factory: F) -> Self
     where
         F: Fn(&PropertySet) -> Option<P> + Send + Sync + 'static,
-        P: ironrdp_dvc::DvcProcessor + 'static,
+        P: ironrdp_dvc::DvcClientProcessor + 'static,
     {
         let cb: DvcChannelFn = Arc::new(move |drdynvc, ps| {
             if let Some(processor) = factory(ps) {
@@ -1187,7 +1187,7 @@ impl ConfigBuilder {
             enable_credssp: self.enable_credssp.unwrap_or(true),
             keyboard_type: self
                 .keyboard_type
-                .unwrap_or(ironrdp_pdu::gcc::KeyboardType::IbmEnhanced),
+                .unwrap_or(ironrdp_pdu::gcc::KeyboardType::IBM_ENHANCED),
             keyboard_subtype: self.keyboard_subtype.unwrap_or(0),
             keyboard_layout: 0,
             keyboard_functional_keys_count: self.keyboard_functional_keys_count.unwrap_or(12),
@@ -1198,6 +1198,23 @@ impl ConfigBuilder {
                 height: self.desktop_height.unwrap_or(DEFAULT_HEIGHT),
             },
             desktop_scale_factor: self.desktop_scale_factor.unwrap_or(0),
+            // NexDesk port to connector 0.12: fields that did not exist before keep the old
+            // behaviour (single monitor, no RemoteApp, no capture, explicit LAN link) ...
+            monitor_layout: None,
+            desktop_physical_size: None,
+            desktop_orientation: None,
+            device_scale_factor: None,
+            monitor_extended_layout: None,
+            relative_mouse_input: false,
+            // legacy RDP security (no TLS) stays refused
+            enable_standard_rdp_security: false,
+            connection_type: ironrdp_pdu::gcc::ConnectionType::Lan,
+            remote_application_mode: false,
+            rail_support_level: ironrdp_pdu::rdp::capability_sets::RailSupportLevel::empty(),
+            enable_audio_capture: false,
+            // ... except the graphics pipeline (RDPGFX), which NexDesk now decodes: required by
+            // GNOME Remote Desktop and preferred by Windows (H.264 / progressive codecs)
+            support_dyn_vc_gfx_protocol: true,
             bitmap: Some(bitmap),
             client_build: self.client_build.unwrap_or_default(),
             client_name,

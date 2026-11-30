@@ -1,8 +1,8 @@
 [package]
 name = "nexdesk-test-rdp"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
 publish = false
 description = "Tiny scripted RDP server for NexDesk's end-to-end tests: test pattern, moving square, input log. Never for real use."
 
@@ -15,3 +15,8 @@ ironrdp-core = "0.2"
 # no QOI: it is IronRDP-only (real Windows servers never send it) and the viewer does not decode it
 ironrdp-server = { version = "0.13", default-features = false, features = ["helper"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+# Its own workspace: ironrdp-server 0.13 is still on the older IronRDP generation, whose
+# exact `picky` pin cannot share a lock file with the viewer's newer IronRDP. Build it with
+# `cargo build --manifest-path tools/rdp-test-server/Cargo.toml --target-dir target`.
+[workspace]

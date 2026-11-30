@@ -225,9 +225,9 @@ fn cert_findings(der: &[u8], host: &str, port: u16, out: &mut Vec<Finding>) {
         out.push(f(Level::Warn, "Certificate", "could not be read"));
         return;
     };
-    let tbs = &cert.tbs_certificate;
-    let subject = tbs.subject.to_string();
-    let issuer = tbs.issuer.to_string();
+    let tbs = cert.tbs_certificate();
+    let subject = tbs.subject().to_string();
+    let issuer = tbs.issuer().to_string();
     out.push(f(Level::Info, "Certificate subject", subject.clone()));
     if subject == issuer {
         out.push(f(
@@ -240,8 +240,8 @@ fn cert_findings(der: &[u8], host: &str, port: u16, out: &mut Vec<Finding>) {
     }
     // validity
     let now = std::time::SystemTime::now();
-    let not_after = tbs.validity.not_after.to_system_time();
-    let not_before = tbs.validity.not_before.to_system_time();
+    let not_after = tbs.validity().not_after.to_system_time();
+    let not_before = tbs.validity().not_before.to_system_time();
     let days = |t: std::time::SystemTime| -> i64 {
         match t.duration_since(now) {
             Ok(d) => (d.as_secs() / 86_400) as i64,
@@ -275,7 +275,7 @@ fn cert_findings(der: &[u8], host: &str, port: u16, out: &mut Vec<Finding>) {
         ));
     }
     // key
-    let spki = &tbs.subject_public_key_info;
+    let spki = tbs.subject_public_key_info();
     let alg = spki.algorithm.oid.to_string();
     let key_bytes = spki.subject_public_key.raw_bytes();
     if alg == "1.2.840.113549.1.1.1" {
@@ -288,7 +288,7 @@ fn cert_findings(der: &[u8], host: &str, port: u16, out: &mut Vec<Finding>) {
         out.push(f(Level::Info, "Key", alg));
     }
     // signature algorithm
-    let sig = cert.signature_algorithm.oid.to_string();
+    let sig = cert.signature_algorithm().oid.to_string();
     if sig == "1.2.840.113549.1.1.5" || sig == "1.2.840.113549.1.1.4" {
         out.push(f(
             Level::Bad,

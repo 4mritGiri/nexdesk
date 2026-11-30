@@ -18,7 +18,9 @@ pub fn chain(e: &dyn Error) -> String {
 /// A plain-language hint for the most common failures, if we recognise one.
 pub fn hint(msg: &str) -> Option<&'static str> {
     let m = msg.to_ascii_lowercase();
-    if m.contains("while negotiating") {
+    if m.contains("disconnect provider ultimatum") {
+        Some("The computer closed the connection while the session was being set up. It may allow only one remote session at a time, refuse this user, or (GNOME Remote Desktop) have Desktop Sharing turned off or locked by the person at that computer. Try again, and check its remote desktop settings.")
+    } else if m.contains("while negotiating") {
         Some("The computer accepted the connection but did not answer as an RDP server. Check that the port is really Remote Desktop (3389 by default). On Linux, check that Desktop Sharing / gnome-remote-desktop is switched on and that its RDP login (set in Settings > Sharing > Remote Desktop) is used, not your Linux password. Windows Home cannot host RDP.")
     } else if m.contains("while setting up the secure") {
         Some("The secure (TLS) setup did not finish. A certificate question may be waiting, or the server does not support TLS here.")
@@ -136,5 +138,8 @@ mod tests {
         assert!(hint("No route to host").unwrap().contains("same network"));
         assert!(hint("CredSSP failure").unwrap().contains("user name"));
         assert!(hint("something odd").is_none());
+        assert!(hint("decode error: other (received disconnect provider ultimatum)")
+            .unwrap()
+            .contains("closed the connection"));
     }
 }

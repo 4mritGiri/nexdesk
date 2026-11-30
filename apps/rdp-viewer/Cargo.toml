@@ -14,16 +14,16 @@ fontdue = "0.9"
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 nexdesk-core = { path = "../../crates/nexdesk-core" }
 nexdesk-clipboard = { path = "../../crates/nexdesk-clipboard" }
-ironrdp-tls = { version = "0.2", features = ["rustls"] }
+ironrdp-tls = { version = "0.3", features = ["rustls"] }
 sha2 = "0.10"
 rustls-native-certs = "0.8"
-x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 font8x8 = { version = "0.3", default-features = false, features = ["std"] }
 ironrdp-client = { version = "=0.1.0", features = ["rustls", "clipboard"] }
-ironrdp-input = "0.7"
+ironrdp-input = "0.9"
 libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
-ironrdp-pdu = "0.9"
+ironrdp-pdu = "0.11"
 picky-krb = "=0.12.4"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 winit = "0.30"

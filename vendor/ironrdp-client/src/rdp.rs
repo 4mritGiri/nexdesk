@@ -394,9 +394,21 @@ fn build_connector(
     #[cfg(not(feature = "clipboard"))]
     let _ = cliprdr_factory;
 
+    // NexDesk patch: the graphics pipeline (MS-RDPEGFX). The session composites what it
+    // decodes into the same image as plain bitmap updates, so the rest of the engine and the
+    // window stay unchanged. GNOME Remote Desktop requires it; Windows uses it when offered.
+    struct GfxHandler;
+    impl ironrdp_egfx::client::GraphicsPipelineHandler for GfxHandler {}
+
     let mut drdynvc = ironrdp_dvc::DrdynvcClient::new()
         .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
         .with_dynamic_channel(EchoClient::new());
+    if config.connector.support_dyn_vc_gfx_protocol {
+        drdynvc = drdynvc.with_dynamic_channel(ironrdp_egfx::client::GraphicsPipelineClient::new(
+            Box::new(GfxHandler),
+            None,
+        ));
+    }
 
     // Attach DVC pipe proxies.
     #[cfg(feature = "dvc-pipe-proxy")]
@@ -668,7 +680,8 @@ async fn connect_rdcleanpath_transport(
         server_public_key,
         config.kerberos_config.clone(),
     )
-    .await?;
+    .await?
+    .into_connected()?;
 
     let (ws, leftover_bytes) = framed.into_inner();
     let erased_stream: Box<dyn AsyncReadWrite + Unpin + Send + Sync> = Box::new(ws);
@@ -756,7 +769,9 @@ where
         ),
     )
     .await
-    .map_err(|_| timed_out("signing in (the computer stopped answering during login)", 60))??;
+    .map_err(|_| timed_out("signing in (the computer stopped answering during login)", 60))??
+    // a load-balanced farm may redirect to another server; NexDesk does not follow that yet
+    .into_connected()?;
     stage("Waiting for the first picture");
 
     Ok((connection_result, upgraded_framed))
@@ -878,7 +893,7 @@ where
         debug_assert!(connector.next_pdu_hint().is_some());
 
         buf.clear();
-        let written = connector.step(x224_connection_response.as_bytes(), &mut buf)?;
+        let written = connector.step(x224_connection_response.as_bytes(), None, &mut buf)?;
         debug_assert!(written.is_nothing());
 
         let server_cert = server_cert_chain
@@ -890,8 +905,8 @@ where
             .map_err(|e| ironrdp_connector::custom_err!("server cert decode", e))?;
 
         let server_public_key = cert
-            .tbs_certificate
-            .subject_public_key_info
+            .tbs_certificate()
+            .subject_public_key_info()
             .subject_public_key
             .as_bytes()
             .ok_or_else(|| ironrdp_connector::general_err!("subject public key BIT STRING is not aligned"))?
@@ -957,7 +972,7 @@ async fn active_session(
                 let (action, payload) = frame.map_err(|e| ironrdp_session::custom_err!("read frame", e))?;
                 traffic.add_rx(payload.len());
                 trace!(?action, frame_length = payload.len(), "Frame received");
-                active_stage.process(&mut image, action, &payload)?
+                active_stage.process(&mut image, action, &payload, reader.last_read_at())?
             }
             input_event = input_event_receiver.recv() => {
                 let input_event = input_event.ok_or_else(|| ironrdp_session::general_err!("GUI is stopped"))?;
@@ -1161,6 +1176,9 @@ async fn active_session(
                             share_id,
                             enable_server_pointer,
                             pointer_software_rendering,
+                            static_channel_chunk_size,
+                            window_support_level,
+                            ..
                         } = connection_activation.connection_activation_state()
                         {
                             debug!(?desktop_size, "Deactivation-Reactivation Sequence completed");
@@ -1172,12 +1190,15 @@ async fn active_session(
                                     share_id,
                                     enable_server_pointer,
                                     pointer_software_rendering,
-                                    bulk_decompressor: None,
                                 }
                                 .build(),
                             );
                             active_stage.set_share_id(share_id);
                             active_stage.set_enable_server_pointer(enable_server_pointer);
+                            if !active_stage.set_static_channel_chunk_size(static_channel_chunk_size) {
+                                return Err(ironrdp_session::general_err!("invalid static channel chunk size"));
+                            }
+                            active_stage.set_window_support_level(window_support_level);
                             break 'activation_seq;
                         }
                     }
@@ -1193,6 +1214,9 @@ async fn active_session(
                     debug!(?request, "Auto-detect");
                 }
                 ActiveStageOutput::Terminate(reason) => break 'outer reason,
+                // NexDesk port: RemoteApp windows, monitor layouts, saved logon info and other
+                // outputs of newer IronRDP that a full-desktop viewer does not use
+                other => trace!(?other, "Unused session output"),
             }
         }
     };

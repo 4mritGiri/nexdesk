@@ -19,7 +19,8 @@ LVP=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1 || true)
 [ -n "$LVP" ] || { echo "software Vulkan is missing: sudo apt install mesa-vulkan-drivers" >&2; exit 2; }
 
 command -v openssl >/dev/null || { echo "openssl is missing" >&2; exit 2; }
-cargo build -q -p nexdesk -p nexdesk-rdp -p nexdesk-e2e -p nexdesk-test-rdp
+cargo build -q -p nexdesk -p nexdesk-rdp -p nexdesk-e2e
+cargo build -q --manifest-path tools/rdp-test-server/Cargo.toml --target-dir target
 APP=target/debug/nexdesk
 DRIVER=target/debug/nexdesk-e2e
 OUT=target/e2e
