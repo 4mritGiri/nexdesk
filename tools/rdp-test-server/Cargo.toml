@@ -12,6 +12,7 @@ async-trait = "0.1"
 bytes = "1"
 ironrdp-cliprdr = "0.7"
 ironrdp-core = "0.2"
+ironrdp-rdpsnd = "0.9"
 # no QOI: it is IronRDP-only (real Windows servers never send it) and the viewer does not decode it
 ironrdp-server = { version = "0.13", default-features = false, features = ["helper"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

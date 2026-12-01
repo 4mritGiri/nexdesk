@@ -10,7 +10,7 @@ name = "nexdesk-rdp"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["sound"]
 # Remote sound through cpal (ALSA on Linux; building needs libasound2-dev)
 sound = ["ironrdp-client/sound"]
 

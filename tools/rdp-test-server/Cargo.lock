@@ -1661,6 +1661,7 @@ dependencies = [
  "bytes",
  "ironrdp-cliprdr",
  "ironrdp-core",
+ "ironrdp-rdpsnd",
  "ironrdp-server",
  "tokio",
 ]

@@ -1,7 +1,7 @@
 //! `nexdesk-test-rdp --port N --cert C.pem --key K.pem [--user U --password P] [--nla]
 //!  [--files DIR] [--slow-ms N] [--uploads DIR]`
 //!
-//! Keys pressed in the client control it: **F7** copies an image and **F8** a text on the
+//! Keys pressed in the client control it: **F6** plays a one second beep, **F7** copies an image and **F8** a text on the
 //! "remote computer",
 //! **F9** puts the files of DIR on the remote clipboard
 //! (as if copied in Explorer), **F12** drops the connection without a goodbye (a network
@@ -25,13 +25,16 @@ use ironrdp_server::{
 use tokio::sync::mpsc;
 
 mod clip;
+mod sound;
 
+const F6: u8 = 0x40;
 const F7: u8 = 0x41;
 const F8: u8 = 0x42;
 const F9: u8 = 0x43;
 const F12: u8 = 0x58;
 
 struct Input {
+    sound: sound::Ready,
     events: clip::Events,
     files: clip::Files,
 }
@@ -42,6 +45,7 @@ impl RdpServerInputHandler for Input {
             KeyboardEvent::Pressed { code, extended } => {
                 println!("key {code:#04x}{} down", if extended { " ext" } else { "" });
                 match code {
+                    F6 => sound::beep(&self.events, &self.sound),
                     F7 => clip::offer_image(&self.events),
                     F8 => clip::offer_text(&self.events),
                     F9 => clip::offer(&self.events, &self.files),
@@ -272,8 +276,10 @@ async fn main() -> Result<()> {
         None => std::sync::Arc::new(Vec::new()),
     };
     let events: clip::Events = Default::default();
+    let sound_ready: sound::Ready = Default::default();
     let mut server = builder
         .with_input_handler(Input {
+            sound: sound_ready.clone(),
             events: events.clone(),
             files: files.clone(),
         })
@@ -290,6 +296,9 @@ async fn main() -> Result<()> {
             files,
             slow: Duration::from_millis(a.slow_ms),
             uploads: a.uploads,
+        })))
+        .with_sound_factory(Some(Box::new(sound::Factory {
+            ready: sound_ready.clone(),
         })))
         .build();
     *events.lock().unwrap_or_else(|p| p.into_inner()) = Some(server.event_sender().clone());

@@ -18,12 +18,18 @@ click 578 503
 expect-log connected 20000
 # the white bar of the test pattern: the picture really arrived
 expect-color 100 200 f2f2f2 30000
+# remote sound: the viewer accepts the server's audio format (Sound is on by default)
+expect-log sound format accepted 10000
 wait 400
 shot 03-connected
 click 640 400
 expect-log mouse left down 3000
 type a
 expect-log key 0x1e down 3000
+# a one second beep from the remote computer is received and the session carries on
+key F6
+expect-log beep sent 50 5000
+expect-color 100 200 f2f2f2 3000
 click 1208 20
 expect-change 1500
 wait 400
