@@ -1,0 +1,29 @@
+# Sidebar folder tree: address books as folders with their connections; a click connects, the
+# pencil (on hover) edits.
+wait-window
+settle
+shot 01-tree
+click 60 416
+expect-change 1500
+settle
+shot 02-office-open
+# hover a connection: its pencil appears; the pencil opens the editor
+move 120 447
+wait 300
+shot 03-hover
+click 216 447
+expect-change 2000
+settle
+shot 04-editor
+key Escape
+expect-change 2000
+settle
+# open "Other" and click a connection: it connects (the password is asked first)
+click 60 508
+expect-change 1500
+settle
+shot 05-other-open
+click 100 539
+expect-change 3000
+settle
+shot 06-connecting

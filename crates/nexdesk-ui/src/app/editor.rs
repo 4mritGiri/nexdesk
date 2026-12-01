@@ -35,6 +35,18 @@ impl NexDeskApp {
         }
     }
 
+    /// Open the saved connection called `name` in the editor (sidebar folder tree).
+    pub fn edit_profile_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let p = self.state.profiles.iter().find(|p| p.name == name).cloned();
+        match p {
+            Some(p) => self.open_editor(Some(p), window, cx),
+            None => {
+                self.state.status = format!("No saved connection called {name}.");
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn open_editor(
         &mut self,
         existing: Option<Profile>,

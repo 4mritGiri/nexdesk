@@ -121,6 +121,10 @@ pub struct NexDeskApp {
 
     // logs / devices / address books
     pub logs_open: bool,
+    /// The sidebar's "Folders" section is expanded.
+    pub tree_open: bool,
+    /// Folders (address book names, or "Other") open in the sidebar tree.
+    pub folders_open: std::collections::HashSet<String>,
     /// Sidebar entry under the pointer while collapsed; drives the hover label.
     pub sidebar_hover: Option<SharedString>,
     /// Sort and row selection of every data table.
@@ -373,6 +377,8 @@ impl NexDeskApp {
             search_open: false,
             search_input,
             logs_open: true,
+            tree_open: true,
+            folders_open: Default::default(),
             sidebar_hover: None,
             tables: Default::default(),
             window_resized_at: None,

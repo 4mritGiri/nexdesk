@@ -161,6 +161,11 @@ for s in "${SCENARIOS[@]}"; do
     echo "== $s"
     home="$WORK/home-$s"
     make_home "$home"
+    # the folder tree scenario gets an address book (a sidebar folder; the rest are "Other");
+    # the others keep the sidebar without one, so their clicks stay where they were
+    if [ "$s" = tree ]; then
+        printf 'Office\tSBL Desktop\nOffice\tMBL Desktop\n' > "$home/.config/nexdesk/addressbooks"
+    fi
     export E2E_HOME="$home"
     rm -rf "${OUT:?}/$s"
     setsid env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \

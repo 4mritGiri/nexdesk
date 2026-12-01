@@ -19,6 +19,7 @@ macro_rules! icons {
 
 icons!(
     "volume",
+    "pencil",
     "connections",
     "list-checks",
     "square-check",

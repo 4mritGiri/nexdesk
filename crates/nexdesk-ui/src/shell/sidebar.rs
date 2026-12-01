@@ -35,8 +35,25 @@ impl Counts {
     }
 }
 
+/// One connection in the sidebar folder tree.
+pub struct TreeItem {
+    pub name: SharedString,
+    /// Answered the last reachability probe (`None`: not measured yet).
+    pub online: Option<bool>,
+}
+
+/// An address book shown as a folder (or "Other" for connections in no book).
+pub struct Folder {
+    pub name: SharedString,
+    pub open: bool,
+    pub items: Vec<TreeItem>,
+}
+
 /// Everything the sidebar needs to draw itself.
 pub struct SidebarState {
+    /// The "Folders" section is expanded.
+    pub tree_open: bool,
+    pub folders: Vec<Folder>,
     pub active: Screen,
     pub collapsed: bool,
     pub logs_open: bool,
@@ -163,6 +180,7 @@ fn nav_row(
         .id(SharedString::from(key.clone()))
         .w_full()
         .h(px(if sub { 34. } else { 38. }))
+        .min_h(px(if sub { 30. } else { 32. }))
         .when(!st.collapsed, |d| {
             d.px_3().when(indent, |d| d.pl(px(14.))).gap_3()
         })
@@ -209,6 +227,7 @@ fn logs_group(st: &SidebarState, cx: &mut Context<NexDeskApp>) -> impl IntoEleme
         .id("logs-group")
         .w_full()
         .h(px(if st.collapsed { 38. } else { 34. }))
+        .min_h(px(30.))
         .when(!st.collapsed, |d| d.px_3().gap_3())
         .when(st.collapsed, |d| d.justify_center())
         .when(open_tile, |d| {
@@ -248,6 +267,153 @@ fn logs_group(st: &SidebarState, cx: &mut Context<NexDeskApp>) -> impl IntoEleme
             ))
         });
     hover_label(row, "logs-group", "Logs", st, cx)
+}
+
+/// Header row of the "Folders" section (address books with their connections).
+fn tree_header(st: &SidebarState, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+    div()
+        .id("tree-header")
+        .w_full()
+        .h(px(34.))
+        .min_h(px(30.))
+        .px_3()
+        .gap_3()
+        .flex()
+        .items_center()
+        .rounded(px(10.))
+        .text_color(muted())
+        .cursor_pointer()
+        .hover(|s| s.bg(row_hover()))
+        .on_click(cx.listener(|this, _e, _w, cx| {
+            this.tree_open = !this.tree_open;
+            cx.notify();
+        }))
+        .child(div().w(px(22.)).flex().justify_center().child(ico("book", 18., icon())))
+        .child(
+            div()
+                .flex_1()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child("Folders"),
+        )
+        .child(ico(
+            if st.tree_open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            14.,
+            dim(),
+        ))
+}
+
+/// A folder row and, when open, its connections. A click on a connection connects; the
+/// pencil shown on hover opens it in the editor.
+fn tree_folder(f: &Folder, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
+    let name = f.name.clone();
+    let mut col = div().flex().flex_col().gap(px(2.));
+    col = col.child(
+        div()
+            .id(SharedString::from(format!("folder-{}", f.name)))
+            .h(px(30.))
+            .min_h(px(28.))
+            .pl(px(14.))
+            .pr_2()
+            .gap_2()
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(row_hover()))
+            .on_click(cx.listener(move |this, _e, _w, cx| {
+                if !this.folders_open.remove(name.as_ref()) {
+                    this.folders_open.insert(name.to_string());
+                }
+                cx.notify();
+            }))
+            .child(ico(
+                if f.open { "chevron-down" } else { "chevron-right" },
+                12.,
+                dim(),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_sm()
+                    .text_color(text())
+                    .child(f.name.clone()),
+            )
+            .child(div().text_xs().text_color(dim()).child(f.items.len().to_string())),
+    );
+    if f.open {
+        let mut items = div()
+            .ml(px(20.))
+            .pl_2()
+            .border_l_1()
+            .border_color(border())
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        if f.items.is_empty() {
+            items = items.child(div().px_2().py_1().text_xs().text_color(dim()).child("Empty"));
+        }
+        for it in &f.items {
+            let (connect, edit) = (it.name.clone(), it.name.clone());
+            let group = SharedString::from(format!("tree-row-{}-{}", f.name, it.name));
+            let dot = match it.online {
+                Some(true) => ok(),
+                Some(false) => danger(),
+                None => dim(),
+            };
+            items = items.child(
+                div()
+                    .id(SharedString::from(format!("tree-{}-{}", f.name, it.name)))
+                    .group(group.clone())
+                    .h(px(28.))
+                    .min_h(px(26.))
+                    .px_2()
+                    .gap_2()
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(row_hover()))
+                    .on_click(cx.listener(move |this, _e, window, cx| {
+                        this.connect_to_profile(&connect, window, cx);
+                    }))
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_sm()
+                            .text_color(muted())
+                            .child(it.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("tree-edit-{}-{}", f.name, it.name)))
+                            .invisible()
+                            .group_hover(group, |s| s.visible())
+                            .flex_none()
+                            .size(px(22.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(panel_2()))
+                            .on_click(cx.listener(move |this, _e, window, cx| {
+                                cx.stop_propagation();
+                                this.edit_profile_named(&edit, window, cx);
+                            }))
+                            .child(ico("pencil", 12., muted())),
+                    ),
+            );
+        }
+        col = col.child(items);
+    }
+    col
 }
 
 /// Avatar, name, role and the settings shortcut.
@@ -430,9 +596,12 @@ fn network_indicator(st: &SidebarState, cx: &mut Context<NexDeskApp>) -> impl In
 /// Render the collapsible sidebar.
 pub fn sidebar_view(st: SidebarState, cx: &mut Context<NexDeskApp>) -> impl IntoElement {
     let in_logs = matches!(st.active, Screen::Logs(_));
+    // Rows may give up a few pixels to fit a short window, down to their minimum height;
+    // beyond that the list scrolls.
     let mut nav = div()
         .id("nav-scroll")
         .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
         .gap_1()
@@ -451,6 +620,18 @@ pub fn sidebar_view(st: SidebarState, cx: &mut Context<NexDeskApp>) -> impl Into
     }
     for item in PRIMARY {
         nav = nav.child(nav_row(item, &st, false, cx));
+    }
+    // Address books as folders (expanded sidebar only: names need the room)
+    if !st.collapsed && !st.folders.is_empty() {
+        nav = nav.child(divider());
+        nav = nav.child(tree_header(&st, cx));
+        if st.tree_open {
+            let mut tree = div().flex().flex_col().gap(px(2.));
+            for f in &st.folders {
+                tree = tree.child(tree_folder(f, cx));
+            }
+            nav = nav.child(tree);
+        }
     }
     nav = nav.child(divider());
     nav = nav.child(logs_group(&st, cx));

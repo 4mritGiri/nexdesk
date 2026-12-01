@@ -225,6 +225,8 @@ impl Render for NexDeskApp {
             .min_h_0()
             .child(sidebar_view(
                 SidebarState {
+                    tree_open: self.tree_open,
+                    folders: self.sidebar_folders(),
                     active: self.nav.screen,
                     collapsed: self.sidebar_collapsed,
                     logs_open: self.logs_open,
@@ -1248,4 +1250,54 @@ pub(super) fn command_palette_modal(
                 )
                 .child(div().p_2().child(list)),
         )
+}
+
+impl NexDeskApp {
+    /// The sidebar folder tree: each address book with its connections, then "Other" for
+    /// connections in no book. Empty when there are no books (the tree adds nothing then).
+    fn sidebar_folders(&self) -> Vec<crate::shell::sidebar::Folder> {
+        use crate::shell::sidebar::{Folder, TreeItem};
+        if self.books.books.is_empty() {
+            return Vec::new();
+        }
+        let item = |name: &str| {
+            let online = self
+                .state
+                .profiles
+                .iter()
+                .find(|p| p.name == name)
+                .and_then(|p| self.probes.latency_of(&p.host))
+                .map(|ms| ms.is_some());
+            TreeItem {
+                name: name.to_string().into(),
+                online,
+            }
+        };
+        let exists = |n: &String| self.state.profiles.iter().any(|p| &p.name == n);
+        let mut folders: Vec<Folder> = self
+            .books
+            .books
+            .iter()
+            .map(|b| Folder {
+                name: b.name.clone().into(),
+                open: self.folders_open.contains(&b.name),
+                items: b.members.iter().filter(|m| exists(m)).map(|m| item(m)).collect(),
+            })
+            .collect();
+        let other: Vec<TreeItem> = self
+            .state
+            .profiles
+            .iter()
+            .filter(|p| !self.books.books.iter().any(|b| b.members.contains(&p.name)))
+            .map(|p| item(&p.name))
+            .collect();
+        if !other.is_empty() {
+            folders.push(Folder {
+                name: "Other".into(),
+                open: self.folders_open.contains("Other"),
+                items: other,
+            });
+        }
+        folders
+    }
 }
