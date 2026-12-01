@@ -1,6 +1,6 @@
 # Copy and paste between this computer and the remote one (the test server): a text copied
 # here is pasted there, a text copied there (F8) can be pasted here, and files copied in the
-# file manager here are uploaded there byte for byte.
+# file manager here are uploaded there byte for byte; images go both ways too.
 wait-window
 key ctrl+l
 expect-change 1500
@@ -32,3 +32,11 @@ expect-file ${E2E_UPLOADS}/notes.txt "notes from this computer" 1000
 expect-same-file "${E2E_HOME}/Documents/photo 1.bin" "${E2E_UPLOADS}/photo 1.bin"
 wait 800
 shot 01-uploaded
+# this computer -> remote: an image (sent as a Windows bitmap)
+copy-image ${E2E_HOME}/Pictures/blue.png
+expect-log client image 50x20 10000
+# remote -> this computer: an image copied there (F7) arrives here as PNG, right way up
+key F7
+expect-log offer image 3000
+expect-clipboard-image 40 30 dc0000 00c800 10000
+expect-log client pasted the image 1000

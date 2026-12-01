@@ -60,6 +60,50 @@ impl Clip {
         );
     }
 
+    /// Copy a PNG image, like Ctrl+C in an image editor.
+    pub fn copy_image(&self, png: Vec<u8>) {
+        self.t
+            .own(vec!["image/png".into()], Arc::new(Fixed(vec![("image/png".into(), png)])));
+    }
+
+    /// Wait until the clipboard holds a PNG of `w` x `h`; returns its RGB pixels.
+    pub fn expect_image(&mut self, w: u32, h: u32, ms: u64) -> Result<image::RgbImage> {
+        let t = Instant::now();
+        let mut last = String::from("no image");
+        loop {
+            self.token += 1;
+            let token = self.token;
+            self.t.read(token, "image/png");
+            let until = Instant::now() + Duration::from_secs(5);
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                match self.rx.recv_timeout(left) {
+                    Ok(TransportEvent::ReadDone { token: tk, result }) if tk == token => {
+                        if let Ok(bytes) = result {
+                            match image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) {
+                                Ok(img) if img.width() == w && img.height() == h => {
+                                    println!(
+                                        "  clipboard has a {w}x{h} image after {} ms",
+                                        t.elapsed().as_millis()
+                                    );
+                                    return Ok(img.to_rgb8());
+                                }
+                                Ok(img) => last = format!("a {}x{} image", img.width(), img.height()),
+                                Err(e) => last = format!("unreadable PNG ({e})"),
+                            }
+                        }
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            if t.elapsed() > Duration::from_millis(ms) {
+                bail!("the clipboard did not get a {w}x{h} image within {ms} ms (it has {last})");
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     /// Copy files, like Ctrl+C in a file manager.
     pub fn copy_files(&self, paths: &[&Path]) -> Result<()> {
         for p in paths {

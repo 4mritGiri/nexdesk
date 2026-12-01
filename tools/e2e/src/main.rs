@@ -30,6 +30,11 @@
 //! copy TEXT                put TEXT on the local clipboard (as another application would)
 //! copy-files PATH...       copy files, as a file manager would (absolute paths; a path
 //!                          with spaces goes in "quotes")
+//! copy-image PATH          put a PNG file on the local clipboard (as an image editor would)
+//! expect-clipboard-image W H [TOP BOTTOM] [MS]
+//!                          wait (default 10 s) for a W x H image on the local clipboard; the
+//!                          optional RRGGBB colours must be at the middle of its top and
+//!                          bottom quarter (each channel within 40)
 //! expect-clipboard TEXT [MS]
 //!                          wait (default 10 s) until the local clipboard's text contains TEXT
 //! expect-same-file A B     the two files have the same bytes (paths with spaces in "quotes")
@@ -602,6 +607,36 @@ fn run(script: &Path, out: PathBuf) -> Result<()> {
                         let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
                         d.mark()?;
                         d.clip()?.copy_files(&paths)?;
+                    }
+                    "copy-image" => {
+                        let path = rest.trim();
+                        let png = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
+                        d.mark()?;
+                        d.clip()?.copy_image(png);
+                    }
+                    "expect-clipboard-image" => {
+                        let w: u32 = num(args.next(), "width")?;
+                        let h: u32 = num(args.next(), "height")?;
+                        let rest: Vec<&str> = args.collect();
+                        let (colours, ms) = match rest.as_slice() {
+                            [top, bottom, ms] => (Some((*top, *bottom)), ms.parse()?),
+                            [top, bottom] => (Some((*top, *bottom)), 10_000),
+                            [ms] => (None, ms.parse()?),
+                            _ => (None, 10_000),
+                        };
+                        let img = d.clip()?.expect_image(w, h, ms)?;
+                        if let Some((top, bottom)) = colours {
+                            for (name, want, y) in [("top", top, h / 4), ("bottom", bottom, h * 3 / 4)] {
+                                let want = u32::from_str_radix(want, 16).context("colour RRGGBB")?;
+                                let p = img.get_pixel(w / 2, y);
+                                let ok = [16u32, 8, 0].iter().zip(p.0).all(|(s, c)| {
+                                    ((want >> s) & 0xff).abs_diff(u32::from(c)) <= 40
+                                });
+                                if !ok {
+                                    bail!("{name} of the image is {:02x}{:02x}{:02x}, not {want:06x}", p[0], p[1], p[2]);
+                                }
+                            }
+                        }
                     }
                     "expect-same-file" => {
                         let w = words(rest);

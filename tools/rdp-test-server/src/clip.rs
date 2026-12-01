@@ -61,6 +61,51 @@ pub fn offer(events: &Events, files: &Files) {
 /// Text the "remote computer" copies on F8.
 pub const REMOTE_TEXT: &str = "text from the test server \u{2713}";
 
+/// What a paste under way is waiting for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    Nothing,
+    Text,
+    Image,
+}
+
+/// Size of the image the "remote computer" copies on F7.
+pub const REMOTE_IMAGE: (u32, u32) = (40, 30);
+
+/// The F7 image as CF_DIB: 32-bit BI_RGB, bottom-up; red top half, green bottom half.
+fn remote_image_dib() -> Vec<u8> {
+    let (w, h) = REMOTE_IMAGE;
+    let mut v = Vec::with_capacity(40 + (w * h * 4) as usize);
+    v.extend_from_slice(&40u32.to_le_bytes()); // header size
+    v.extend_from_slice(&(w as i32).to_le_bytes());
+    v.extend_from_slice(&(h as i32).to_le_bytes()); // positive: bottom-up
+    v.extend_from_slice(&1u16.to_le_bytes()); // planes
+    v.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+    v.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    v.extend_from_slice(&(w * h * 4).to_le_bytes());
+    v.extend_from_slice(&[0u8; 16]); // resolution and palette counts
+    for row in 0..h {
+        // bottom-up: the first stored row is the bottom one
+        let y = h - 1 - row;
+        let bgra = if y < h / 2 { [0, 0, 220, 0] } else { [0, 200, 0, 0] };
+        for _ in 0..w {
+            v.extend_from_slice(&bgra);
+        }
+    }
+    v
+}
+
+/// Copy an image on the "remote computer" (F7), like Ctrl+C in Paint.
+pub fn offer_image(events: &Events) {
+    println!("offer image");
+    send(
+        events,
+        ServerEvent::Clipboard(ClipboardMessage::SendInitiateCopy(vec![ClipboardFormat::new(
+            ClipboardFormatId::CF_DIB,
+        )])),
+    );
+}
+
 /// Copy [`REMOTE_TEXT`] on the "remote computer" (what Ctrl+C in Notepad does).
 pub fn offer_text(events: &Events) {
     println!("offer text");
@@ -86,7 +131,7 @@ impl CliprdrBackendFactory for Factory {
             files: self.files.clone(),
             slow: self.slow,
             uploads: self.uploads.clone(),
-            want_text: false,
+            want: Want::Nothing,
             incoming: Vec::new(),
             fetch: None,
             stream: 0,
@@ -108,7 +153,7 @@ pub struct Backend {
     slow: Duration,
     uploads: Option<PathBuf>,
     /// A text paste is under way.
-    want_text: bool,
+    want: Want,
     /// Files the client copied, fetched one after the other.
     incoming: Vec<FileDescriptor>,
     fetch: Option<Fetch>,
@@ -200,7 +245,7 @@ impl CliprdrBackend for Backend {
             .iter()
             .find(|f| f.name() == Some(&ClipboardFormatName::FILE_LIST));
         if let Some(f) = files {
-            self.want_text = false;
+            self.want = Want::Nothing;
             send(
                 &self.events,
                 ServerEvent::Clipboard(ClipboardMessage::SendInitiatePaste(f.id())),
@@ -209,11 +254,19 @@ impl CliprdrBackend for Backend {
             .iter()
             .any(|f| f.id() == ClipboardFormatId::CF_UNICODETEXT)
         {
-            self.want_text = true;
+            self.want = Want::Text;
             send(
                 &self.events,
                 ServerEvent::Clipboard(ClipboardMessage::SendInitiatePaste(
                     ClipboardFormatId::CF_UNICODETEXT,
+                )),
+            );
+        } else if formats.iter().any(|f| f.id() == ClipboardFormatId::CF_DIB) {
+            self.want = Want::Image;
+            send(
+                &self.events,
+                ServerEvent::Clipboard(ClipboardMessage::SendInitiatePaste(
+                    ClipboardFormatId::CF_DIB,
                 )),
             );
         }
@@ -223,6 +276,9 @@ impl CliprdrBackend for Backend {
         let resp = if request.format == ClipboardFormatId::CF_UNICODETEXT {
             println!("client pasted the text");
             OwnedFormatDataResponse::new_unicode_string(REMOTE_TEXT)
+        } else if request.format == ClipboardFormatId::CF_DIB {
+            println!("client pasted the image");
+            OwnedFormatDataResponse::new_data(remote_image_dib())
         } else {
             OwnedFormatDataResponse::new_error()
         };
@@ -233,11 +289,25 @@ impl CliprdrBackend for Backend {
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
-        if !std::mem::take(&mut self.want_text) {
+        let want = std::mem::replace(&mut self.want, Want::Nothing);
+        if want == Want::Nothing {
             return;
         }
         if response.is_error() {
-            println!("client text failed");
+            println!("client {} failed", if want == Want::Text { "text" } else { "image" });
+            return;
+        }
+        if want == Want::Image {
+            // BITMAPINFOHEADER: width at 4, height at 8 (negative = top-down), bits at 14
+            let d = response.data();
+            if d.len() < 40 {
+                println!("client image too short ({} bytes)", d.len());
+                return;
+            }
+            let w = i32::from_le_bytes([d[4], d[5], d[6], d[7]]);
+            let h = i32::from_le_bytes([d[8], d[9], d[10], d[11]]);
+            let bits = u16::from_le_bytes([d[14], d[15]]);
+            println!("client image {}x{} {}-bit", w, h.abs(), bits);
             return;
         }
         let units: Vec<u16> = response

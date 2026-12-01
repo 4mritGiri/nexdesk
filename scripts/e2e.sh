@@ -144,6 +144,14 @@ make_home() {
     mkdir -p "$h/Documents"
     printf 'notes from this computer\n' > "$h/Documents/notes.txt"
     head -c 2500000 /dev/urandom > "$h/Documents/photo 1.bin"
+    # an image the clipboard scenario copies (50x20, plain blue)
+    mkdir -p "$h/Pictures"
+    python3 -c 'import struct,sys,zlib
+w,h=50,20
+raw=b"".join(b"\0"+bytes([30,60,220])*w for _ in range(h))
+c=lambda t,d: struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d))
+sys.stdout.buffer.write(b"\x89PNG\r\n\x1a\n"+c(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+c(b"IDAT",zlib.compress(raw))+c(b"IEND",b""))' \
+        > "$h/Pictures/blue.png"
 }
 
 FAILED=0

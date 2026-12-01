@@ -1,7 +1,8 @@
 //! `nexdesk-test-rdp --port N --cert C.pem --key K.pem [--user U --password P] [--nla]
 //!  [--files DIR] [--slow-ms N] [--uploads DIR]`
 //!
-//! Keys pressed in the client control it: **F8** copies a text on the "remote computer",
+//! Keys pressed in the client control it: **F7** copies an image and **F8** a text on the
+//! "remote computer",
 //! **F9** puts the files of DIR on the remote clipboard
 //! (as if copied in Explorer), **F12** drops the connection without a goodbye (a network
 //! failure, for the reconnect test). `--slow-ms` delays every file chunk.
@@ -25,6 +26,7 @@ use tokio::sync::mpsc;
 
 mod clip;
 
+const F7: u8 = 0x41;
 const F8: u8 = 0x42;
 const F9: u8 = 0x43;
 const F12: u8 = 0x58;
@@ -40,6 +42,7 @@ impl RdpServerInputHandler for Input {
             KeyboardEvent::Pressed { code, extended } => {
                 println!("key {code:#04x}{} down", if extended { " ext" } else { "" });
                 match code {
+                    F7 => clip::offer_image(&self.events),
                     F8 => clip::offer_text(&self.events),
                     F9 => clip::offer(&self.events, &self.files),
                     F12 => {
