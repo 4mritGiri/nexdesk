@@ -988,6 +988,9 @@ async fn active_session(
                 let input_event = input_event.ok_or_else(|| ironrdp_session::general_err!("GUI is stopped"))?;
 
                 last_input = tokio::time::Instant::now();
+                if matches!(input_event, RdpInputEvent::FastPath(_)) {
+                    engine_perf.input_sent();
+                }
 
                 match input_event {
                     RdpInputEvent::Resize { width, height, scale_factor, physical_size } => {
@@ -1127,6 +1130,7 @@ async fn active_session(
                         .map_err(|e| ironrdp_session::custom_err!("write response", e))?
                 }
                 ActiveStageOutput::GraphicsUpdate(region) => {
+                    engine_perf.picture_arrived();
                     // NexDesk patch: update the shared picture in place and announce it only
                     // when the window has taken the previous announcement.
                     if image.width() == 0 || image.height() == 0 {
@@ -1369,6 +1373,10 @@ mod gfx_caps_tests {
 /// picture falls behind.
 struct EnginePerf {
     on: bool,
+    /// The first keyboard/mouse input sent since the last picture update arrived.
+    waiting_since: Option<std::time::Instant>,
+    /// Input-to-picture times (ms) measured since the last report.
+    lags: Vec<u32>,
     busy: Duration,
     slowest: Duration,
     pdus: u32,
@@ -1380,11 +1388,29 @@ impl EnginePerf {
     fn from_env() -> Self {
         Self {
             on: std::env::var_os("NEXDESK_PERF").is_some(),
+            waiting_since: None,
+            lags: Vec::new(),
             busy: Duration::ZERO,
             slowest: Duration::ZERO,
             pdus: 0,
             bytes: 0,
             since: std::time::Instant::now(),
+        }
+    }
+
+    /// Keyboard or mouse input went to the server.
+    fn input_sent(&mut self) {
+        if self.on && self.waiting_since.is_none() {
+            self.waiting_since = Some(std::time::Instant::now());
+        }
+    }
+
+    /// A picture update arrived: how long after the input it followed? (The first update after
+    /// an input, so typing in an editor measures the round trip you feel; moving the pointer
+    /// over a still screen may only change the cursor and pairs with a later update.)
+    fn picture_arrived(&mut self) {
+        if let Some(t) = self.waiting_since.take() {
+            self.lags.push(u32::try_from(t.elapsed().as_millis()).unwrap_or(u32::MAX));
         }
     }
 
@@ -1406,7 +1432,20 @@ impl EnginePerf {
                 self.bytes as f64 / 1024.0 / wall.as_secs_f64(),
                 self.slowest.as_secs_f64() * 1000.0
             );
+            if !self.lags.is_empty() {
+                let mut l = core::mem::take(&mut self.lags);
+                l.sort_unstable();
+                info!(
+                    "perf input->picture: {} samples, fastest {} ms, median {} ms, slowest {} ms",
+                    l.len(),
+                    l[0],
+                    l[l.len() / 2],
+                    l[l.len() - 1]
+                );
+            }
+            let waiting = self.waiting_since;
             *self = Self::from_env();
+            self.waiting_since = waiting;
         }
     }
 }
