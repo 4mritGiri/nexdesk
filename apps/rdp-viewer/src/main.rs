@@ -213,13 +213,54 @@ fn parse_args() -> Result<Option<Args>> {
     Ok(Some(a))
 }
 
+/// What the session window keeps in `logs/session-window.log` for diagnosing a failed
+/// connection afterwards: the connection steps, warnings and errors. Never debug level: that
+/// dumps protocol messages, including sign-in material.
+const FILE_LOG_FILTER: &str = "warn,ironrdp_client=info,ironrdp_connector=info,ironrdp_egfx=info,\
+                               ironrdp_rdpsnd=info,ironrdp_rdpsnd_native=info,nexdesk_rdp=info";
+
+/// The diagnostic log file, appended to (one header line per start) and restarted when it
+/// passes 2 MB. Private to the user (0600).
+fn open_file_log() -> Option<std::fs::File> {
+    use std::io::Write as _;
+    let dir = nexdesk_core::logs::log_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("session-window.log");
+    let too_big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 2 * 1024 * 1024);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true);
+    if too_big {
+        opts.truncate(true);
+    } else {
+        opts.append(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&path).ok()?;
+    let _ = writeln!(
+        f,
+        "==== session window started (pid {}, NexDesk {})",
+        std::process::id(),
+        env!("CARGO_PKG_VERSION")
+    );
+    Some(f)
+}
+
 fn main() -> Result<()> {
-    use tracing_subscriber::EnvFilter;
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_env("NEXDESK_LOG").unwrap_or_else(|_| EnvFilter::new("warn")),
-        )
-        .init();
+    use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _, EnvFilter, Layer as _};
+    let console = tracing_subscriber::fmt::layer().with_filter(
+        EnvFilter::try_from_env("NEXDESK_LOG").unwrap_or_else(|_| EnvFilter::new("warn")),
+    );
+    let file = open_file_log().map(|f| {
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(f))
+            .with_filter(EnvFilter::new(FILE_LOG_FILTER))
+    });
+    tracing_subscriber::registry().with(console).with(file).init();
 
     // Pre-connection security check: no window, findings on stdout (used by the manager).
     {

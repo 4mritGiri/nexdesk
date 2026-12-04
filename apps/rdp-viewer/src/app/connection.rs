@@ -102,7 +102,8 @@ impl App {
                 self.close_current(el, back);
             }
             RdpOutputEvent::Terminated(Err(e)) => {
-                let cause = crate::diag::strip_locations(&format!("{e:#}"));
+                // the whole chain: "[payload error] PDU error" alone hides which PDU and why
+                let cause = crate::diag::strip_locations(&crate::diag::chain(&e));
                 let msg = match crate::diag::hint(&cause) {
                     Some(hint) => format!("{hint}\n\nDetails: {cause}"),
                     None => format!("session error: {cause}"),
@@ -188,6 +189,7 @@ impl App {
 
     /// The session failed with `msg`: reconnect if that is worth it, else show the error.
     pub(super) fn fail_session(&mut self, el: &ActiveEventLoop, heading: &str, msg: &str) {
+        tracing::error!(profile = %self.session.log_profile, "{heading}: {msg}");
         self.log_connection(Level::Error, "Failed", msg);
         if self.schedule_reconnect(msg) {
             return;
