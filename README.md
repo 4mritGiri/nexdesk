@@ -29,8 +29,10 @@ Needs a current stable Rust toolchain (<https://rustup.rs>) and the Linux develo
 ```bash
 sudo apt install build-essential pkg-config clang cmake git \
   libpipewire-0.3-dev clang libclang-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxi-dev \
-  libfontconfig-dev libvulkan-dev libssl-dev libzstd-dev
+  libfontconfig-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev
 ```
+
+(`libasound2-dev` is for remote sound; without it build with `cargo build -p nexdesk-rdp --no-default-features`, which leaves sound out.)
 
 (The exact list can vary with the GPUI revision; if the linker reports a missing `-lfoo`, install the matching `libfoo-dev`.)
 
