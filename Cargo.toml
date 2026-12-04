@@ -16,6 +16,7 @@ members = [
     "tools/e2e",
     # NexDesk's engine (IronRDP client with NexDesk patches), see vendor/README.md
     "vendor/ironrdp-client",
+    "vendor/ironrdp-dvc",
 ]
 
 [workspace.package]
@@ -28,10 +29,12 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# Local patches of two IronRDP crates (see vendor/README.md):
+# Local patches of three IronRDP crates (see vendor/README.md):
 #  * ironrdp-client: NexDesk's engine (clipboard backend, certificate pinning, step names and
 #    time limits, SSH tunnel, shared frame, graphics pipeline)
 #  * ironrdp-tls:    adds `upgrade_with_verifier` (a verifier that sees every certificate)
+#  * ironrdp-dvc:    data on a dynamic channel that is not open is dropped, not fatal
 [patch.crates-io]
 ironrdp-client = { path = "vendor/ironrdp-client" }
 ironrdp-tls = { path = "vendor/ironrdp-tls" }
+ironrdp-dvc = { path = "vendor/ironrdp-dvc" }
