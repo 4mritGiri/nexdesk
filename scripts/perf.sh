@@ -25,7 +25,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=perf -days 1 \
 sleep 0.5
 env -u WAYLAND_DISPLAY DISPLAY=":$DISP" HOME="$WORK" XDG_CONFIG_HOME="$WORK/c" \
     XDG_DATA_HOME="$WORK/d" XDG_CACHE_HOME="$WORK/k" XDG_RUNTIME_DIR="$WORK" \
-    NEXDESK_PERF=1 NEXDESK_PASSWORD=test "$VBIN" --host "127.0.0.1:$PORT" -u test --tls insecure \
+    NEXDESK_PERF=1 NEXDESK_LOG=info NEXDESK_PASSWORD=test "$VBIN" --host "127.0.0.1:$PORT" -u test --tls insecure \
     --new-window --width 1280 --height 720 --no-clipboard > "$WORK/viewer.log" 2>&1 & VIEWER=$!
 PIDS+=($VIEWER)
 for _ in $(seq 100); do grep -q '^connected' "$WORK/server.log" && break; sleep 0.2; done
@@ -42,4 +42,4 @@ hz=$(getconf CLK_TCK)
 cpu=$(awk -v a="$t0" -v b="$t1" -v hz="$hz" -v s="$SECS" 'BEGIN{printf "%.0f", (b-a)/hz/s*100}')
 fps=$((fsum / n))
 echo "$(basename "$(dirname "$VBIN")")${VIEWER_BIN:+ (other build)}${SCROLL:+, scrolling}, server $FPS updates/s: viewer CPU ${cpu}% of one core, shown ${fps:-?} fps"
-grep "^draw" "$WORK/viewer.log" | tail -2
+grep -o "perf .*" "$WORK/viewer.log" | tail -3

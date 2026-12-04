@@ -211,8 +211,8 @@ impl DrawPerf {
         let since = *self.since.get_or_insert_with(Instant::now);
         if since.elapsed() >= Duration::from_secs(2) {
             let ms = |d: Duration| d.as_secs_f64() * 1000.0 / f64::from(self.n);
-            eprintln!(
-                "draw x{}: buffer {:.2} ms, picture {:.2} ms, overlays {:.2} ms, present {:.2} ms",
+            tracing::info!(
+                "perf draw x{}: buffer {:.2} ms, picture {:.2} ms, overlays {:.2} ms, present {:.2} ms",
                 self.n,
                 ms(self.sum[0]),
                 ms(self.sum[1]),

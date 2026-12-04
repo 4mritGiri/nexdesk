@@ -404,6 +404,11 @@ fn build_connector(
         let decoder = crate::h264::load();
         let handler = GfxHandler {
             h264: decoder.is_some(),
+            stats: std::env::var_os("NEXDESK_PERF").map(|_| GfxStats {
+                since: std::time::Instant::now(),
+                frames: 0,
+                updates: Default::default(),
+            }),
         };
         drdynvc = drdynvc.with_dynamic_channel(ironrdp_egfx::client::GraphicsPipelineClient::new(
             Box::new(handler),
@@ -939,6 +944,7 @@ async fn active_session(
     let desktop_size = connection_result.desktop_size;
     let mut image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
     let shared = Arc::new(SharedFrame::default());
+    let mut engine_perf = EnginePerf::from_env();
 
     // We retain the factory to drive the Deactivation-Reactivation Sequence locally.
     let activation_factory = connection_result.activation_factory;
@@ -973,7 +979,10 @@ async fn active_session(
                 let (action, payload) = frame.map_err(|e| ironrdp_session::custom_err!("read frame", e))?;
                 traffic.add_rx(payload.len());
                 trace!(?action, frame_length = payload.len(), "Frame received");
-                active_stage.process(&mut image, action, &payload, reader.last_read_at())?
+                let started = std::time::Instant::now();
+                let out = active_stage.process(&mut image, action, &payload, reader.last_read_at())?;
+                engine_perf.add(started.elapsed(), payload.len());
+                out
             }
             input_event = input_event_receiver.recv() => {
                 let input_event = input_event.ok_or_else(|| ironrdp_session::general_err!("GUI is stopped"))?;
@@ -1229,9 +1238,58 @@ async fn active_session(
 struct GfxHandler {
     /// A Cisco OpenH264 decoder was loaded (see `h264.rs`).
     h264: bool,
+    /// `NEXDESK_PERF=1`: frames and codecs received, reported every 2 s.
+    stats: Option<GfxStats>,
+}
+
+/// What the graphics pipeline delivered since the last report.
+struct GfxStats {
+    since: std::time::Instant,
+    frames: u32,
+    updates: std::collections::BTreeMap<String, u32>,
+}
+
+impl GfxStats {
+    fn count(&mut self, codec: String) {
+        *self.updates.entry(codec).or_default() += 1;
+    }
+
+    fn frame(&mut self) {
+        self.frames += 1;
+        let wall = self.since.elapsed();
+        if wall >= Duration::from_secs(2) {
+            let codecs: Vec<String> = self.updates.iter().map(|(c, n)| format!("{c} {n}")).collect();
+            info!(
+                "perf graphics: {:.1} frames/s, updates: {}",
+                f64::from(self.frames) / wall.as_secs_f64(),
+                if codecs.is_empty() { "none".into() } else { codecs.join(", ") }
+            );
+            self.since = std::time::Instant::now();
+            self.frames = 0;
+            self.updates.clear();
+        }
+    }
 }
 
 impl ironrdp_egfx::client::GraphicsPipelineHandler for GfxHandler {
+    fn on_bitmap_updated(&mut self, update: &ironrdp_egfx::client::BitmapUpdate) {
+        if let Some(s) = &mut self.stats {
+            s.count(format!("{:?}", update.codec_id));
+        }
+    }
+
+    fn on_wire_to_surface2(&mut self, _pdu: &ironrdp_egfx::pdu::WireToSurface2Pdu) {
+        if let Some(s) = &mut self.stats {
+            s.count("Progressive".into());
+        }
+    }
+
+    fn on_frame_complete(&mut self, _frame_id: u32) {
+        if let Some(s) = &mut self.stats {
+            s.frame();
+        }
+    }
+
     /// With H.264: every version with AVC (the client itself drops the AVC444 sets when the
     /// decoder cannot return YUV planes). Without it: the modern versions with AVC switched
     /// off. The stock list implies AVC in every 10.x set; without a decoder those are all
@@ -1287,7 +1345,13 @@ mod gfx_caps_tests {
     /// the sets NexDesk offers must reach the server, or it only sees the oldest one (8.0).
     #[test]
     fn every_offered_set_is_advertised_without_h264() {
-        let mut gfx = GraphicsPipelineClient::new(Box::new(super::GfxHandler { h264: false }), None);
+        let mut gfx = GraphicsPipelineClient::new(
+            Box::new(super::GfxHandler {
+                h264: false,
+                stats: None,
+            }),
+            None,
+        );
         let messages = gfx.start(1).expect("start");
         assert_eq!(messages.len(), 1);
         let mut buf = vec![0u8; ironrdp_core::Encode::size(&*messages[0])];
@@ -1296,6 +1360,53 @@ mod gfx_caps_tests {
         match ironrdp_core::decode::<GfxPdu>(&buf).expect("decode") {
             GfxPdu::CapabilitiesAdvertise(pdu) => assert_eq!(pdu.0.len(), 9, "all sets advertised"),
             other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// NexDesk patch: `NEXDESK_PERF=1` prints, every 2 s, how busy the engine was decoding what the
+/// server sent. Near 100 % the engine cannot keep up: data queues in the connection and the
+/// picture falls behind.
+struct EnginePerf {
+    on: bool,
+    busy: Duration,
+    slowest: Duration,
+    pdus: u32,
+    bytes: usize,
+    since: std::time::Instant,
+}
+
+impl EnginePerf {
+    fn from_env() -> Self {
+        Self {
+            on: std::env::var_os("NEXDESK_PERF").is_some(),
+            busy: Duration::ZERO,
+            slowest: Duration::ZERO,
+            pdus: 0,
+            bytes: 0,
+            since: std::time::Instant::now(),
+        }
+    }
+
+    fn add(&mut self, took: Duration, bytes: usize) {
+        if !self.on {
+            return;
+        }
+        self.busy += took;
+        self.slowest = self.slowest.max(took);
+        self.pdus += 1;
+        self.bytes += bytes;
+        let wall = self.since.elapsed();
+        if wall >= Duration::from_secs(2) {
+            info!(
+                "perf engine: busy {:.0}% of {:.1} s, {} messages, {:.0} KB/s in, slowest {:.1} ms",
+                self.busy.as_secs_f64() / wall.as_secs_f64() * 100.0,
+                wall.as_secs_f64(),
+                self.pdus,
+                self.bytes as f64 / 1024.0 / wall.as_secs_f64(),
+                self.slowest.as_secs_f64() * 1000.0
+            );
+            *self = Self::from_env();
         }
     }
 }
