@@ -90,12 +90,22 @@ pub struct Config {
     /// NexDesk patch: open the TCP connection to this address instead of the destination (an
     /// SSH tunnel's local end). TLS names and credentials still use the destination.
     pub(crate) connect_via: Option<std::net::SocketAddr>,
+
+    /// NexDesk patch: allow H.264 4:4:4 (AVC444) in the graphics pipeline (default). Off:
+    /// plain AVC420 only, about half the encoding and decoding work, slightly softer coloured
+    /// text.
+    pub(crate) gfx_avc444: bool,
 }
 
 /// NexDesk patch: shared rustls certificate verifier.
 pub type TlsVerifier = std::sync::Arc<dyn ironrdp_tls::rustls_crate::client::danger::ServerCertVerifier>;
 
 impl Config {
+    /// NexDesk patch: allow (default) or refuse H.264 4:4:4 in the graphics pipeline.
+    pub fn set_gfx_avc444(&mut self, allowed: bool) {
+        self.gfx_avc444 = allowed;
+    }
+
     /// NexDesk patch: install a certificate verifier for the TLS handshake.
     pub fn set_tls_verifier(&mut self, verifier: TlsVerifier) {
         self.tls_verifier = Some(verifier);
@@ -1262,6 +1272,7 @@ impl ConfigBuilder {
             properties,
             extensions: self.extensions,
             tls_verifier: None,
+            gfx_avc444: true,
             connect_via: None,
         })
     }

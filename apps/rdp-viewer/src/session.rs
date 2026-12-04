@@ -200,6 +200,9 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
         );
         config.set_tls_verifier(verifier);
     }
+    // "Smooth motion": plain H.264 (AVC420) instead of 4:4:4, about half the work for the
+    // server's encoder and for ours, so pictures follow faster; text colours slightly softer.
+    config.set_gfx_avc444(spec.optimize != Optimize::Motion);
 
     // Protocol engine runs on its own tokio runtime; the UI thread owns the window.
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<RdpOutputEvent>(64);

@@ -404,6 +404,7 @@ fn build_connector(
         let decoder = crate::h264::load();
         let handler = GfxHandler {
             h264: decoder.is_some(),
+            avc444: config.gfx_avc444,
             stats: std::env::var_os("NEXDESK_PERF").map(|_| GfxStats {
                 since: std::time::Instant::now(),
                 frames: 0,
@@ -1242,6 +1243,8 @@ async fn active_session(
 struct GfxHandler {
     /// A Cisco OpenH264 decoder was loaded (see `h264.rs`).
     h264: bool,
+    /// H.264 4:4:4 allowed; otherwise AVC420 only (`Config::set_gfx_avc444`).
+    avc444: bool,
     /// `NEXDESK_PERF=1`: frames and codecs received, reported every 2 s.
     stats: Option<GfxStats>,
 }
@@ -1303,6 +1306,18 @@ impl ironrdp_egfx::client::GraphicsPipelineHandler for GfxHandler {
             CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitiesV10Flags,
             CapabilitiesV81Flags, CapabilitiesV8Flags, CapabilitySet,
         };
+        // AVC420 only: version 8.1 is the newest that offers AVC420 without AVC444 (every 10.x
+        // set either allows both or neither), and the server picks the newest it is offered.
+        if self.h264 && !self.avc444 {
+            return vec![
+                CapabilitySet::V8_1 {
+                    flags: CapabilitiesV81Flags::SMALL_CACHE | CapabilitiesV81Flags::AVC420_ENABLED,
+                },
+                CapabilitySet::V8 {
+                    flags: CapabilitiesV8Flags::SMALL_CACHE,
+                },
+            ];
+        }
         let on = self.h264;
         let v107 = if on { CapabilitiesV107Flags::empty() } else { CapabilitiesV107Flags::AVC_DISABLED };
         let v104 = if on { CapabilitiesV104Flags::empty() } else { CapabilitiesV104Flags::AVC_DISABLED };
@@ -1341,6 +1356,26 @@ impl ironrdp_egfx::client::GraphicsPipelineHandler for GfxHandler {
 
 #[cfg(test)]
 mod gfx_caps_tests {
+    /// "Smooth motion" with H.264: only 8.1 with AVC420 (and 8.0), so the server cannot pick
+    /// AVC444.
+    #[test]
+    fn avc420_only_offers_version_8_1() {
+        use ironrdp_egfx::client::GraphicsPipelineHandler as _;
+        use ironrdp_egfx::pdu::{CapabilitiesV81Flags, CapabilitySet};
+        let caps = super::GfxHandler {
+            h264: true,
+            avc444: false,
+            stats: None,
+        }
+        .capabilities();
+        assert_eq!(caps.len(), 2);
+        assert!(matches!(
+            caps[0],
+            CapabilitySet::V8_1 { flags } if flags.contains(CapabilitiesV81Flags::AVC420_ENABLED)
+        ));
+        assert!(matches!(caps[1], CapabilitySet::V8 { .. }));
+    }
+
     use ironrdp_dvc::DvcProcessor as _;
     use ironrdp_egfx::client::GraphicsPipelineClient;
     use ironrdp_egfx::pdu::GfxPdu;
@@ -1352,6 +1387,7 @@ mod gfx_caps_tests {
         let mut gfx = GraphicsPipelineClient::new(
             Box::new(super::GfxHandler {
                 h264: false,
+                avc444: true,
                 stats: None,
             }),
             None,
