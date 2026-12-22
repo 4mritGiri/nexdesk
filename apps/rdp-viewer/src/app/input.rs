@@ -8,13 +8,12 @@ use ironrdp_input::{MouseButton as RdpButton, MousePosition, Operation, Scancode
 use winit::{
     dpi::PhysicalPosition,
     event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta},
-    event_loop::ActiveEventLoop,
     keyboard::{KeyCode, PhysicalKey},
 };
 
 use crate::{chrome::PanelHit, keymap, ui::BarHit};
 
-use super::App;
+use super::{windows::TabMove, App};
 
 /// Set 1 scancodes of the keys NexDesk sends on its own.
 pub(super) mod scancode {
@@ -31,6 +30,21 @@ const WHEEL_UNITS_PER_LINE: f32 = 120.0;
 
 /// Two header clicks closer than this are a double-click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// A pressed tab moved further than this (logical pixels) is dragged, not clicked.
+const TAB_DRAG_START: i32 = 6;
+
+/// A dragged tab this far (logical pixels) above or below the bar has left it.
+const TEAR_OFF: i32 = 24;
+
+/// A tab pressed in the strip.
+#[derive(Clone, Copy)]
+pub(super) struct TabDrag {
+    id: u64,
+    start: (f64, f64),
+    /// It moved far enough to be a drag.
+    active: bool,
+}
 
 impl App {
     /// Send input operations to the remote computer.
@@ -89,10 +103,10 @@ impl App {
 
     // ------------------------------------------------------------------ keyboard
 
-    pub(super) fn on_keyboard_input(&mut self, el: &ActiveEventLoop, event: &KeyEvent) {
+    pub(super) fn on_keyboard_input(&mut self, event: &KeyEvent) {
         if self.session.modal.is_some() {
             if event.state == ElementState::Pressed {
-                self.on_modal_key(el, event.physical_key);
+                self.on_modal_key(event.physical_key);
             }
             return;
         }
@@ -163,6 +177,9 @@ impl App {
 
     pub(super) fn on_cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.cursor = (position.x, position.y);
+        if self.drag_tab() {
+            return;
+        }
         // Dragging the full-screen bar: it follows the pointer and swallows the movement.
         if self
             .toolbar
@@ -232,16 +249,19 @@ impl App {
         }
     }
 
-    pub(super) fn on_mouse_input(
-        &mut self,
-        el: &ActiveEventLoop,
-        state: ElementState,
-        button: MouseButton,
-    ) {
+    pub(super) fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) {
         let (pressed, left) = (state == ElementState::Pressed, button == MouseButton::Left);
+        if left {
+            // a release also ends a drag that never got going (then it is a click), and a
+            // press forgets one whose release was lost
+            if let Some(drag) = self.tab_drag.take().filter(|d| d.active && !pressed) {
+                self.drop_tab(drag);
+                return;
+            }
+        }
         if self.session.modal.is_some() {
             if !pressed && left {
-                self.on_modal_click(el);
+                self.on_modal_click();
             }
             return;
         }
@@ -286,7 +306,7 @@ impl App {
         }
         let hit = self.bar_hit();
         if hit != BarHit::None {
-            self.on_bar_click(el, hit, state, button);
+            self.on_bar_click(hit, state, button);
             return;
         }
         if self.toolbar.paused {
@@ -303,22 +323,26 @@ impl App {
     }
 
     /// A button press or release on the toolbar or the docked header.
-    fn on_bar_click(
-        &mut self,
-        el: &ActiveEventLoop,
-        hit: BarHit,
-        state: ElementState,
-        button: MouseButton,
-    ) {
+    fn on_bar_click(&mut self, hit: BarHit, state: ElementState, button: MouseButton) {
         let (pressed, left) = (state == ElementState::Pressed, button == MouseButton::Left);
         // Middle-click on a tab closes it.
         if let (BarHit::Tab(i) | BarHit::TabClose(i), false, MouseButton::Middle) =
             (hit, pressed, button)
         {
             if let Some(id) = self.order.get(i).copied() {
-                self.close_tab(el, id);
+                self.close_tab(id);
             }
             return;
+        }
+        if let (BarHit::Tab(i), true, true) = (hit, pressed, left) {
+            // a window's only tab can go nowhere when there is no other window
+            if self.order.len() > 1 || !self.other_windows.is_empty() {
+                self.tab_drag = self.order.get(i).map(|id| TabDrag {
+                    id: *id,
+                    start: self.cursor,
+                    active: false,
+                });
+            }
         }
         if pressed && left && hit == BarHit::Bar {
             if self.docked() {
@@ -332,7 +356,7 @@ impl App {
             }
         }
         if !pressed && left {
-            self.bar_action(hit, el);
+            self.bar_action(hit);
         }
     }
 
@@ -352,6 +376,65 @@ impl App {
         }
     }
 
+    /// The pointer moved with a tab held; true while the tab is being dragged. The pressed
+    /// button keeps the pointer ours, so this goes on outside the window.
+    fn drag_tab(&mut self) -> bool {
+        let threshold = f64::from(TAB_DRAG_START * self.ui_scale());
+        let (x, y) = self.cursor;
+        let Some(drag) = &mut self.tab_drag else {
+            return false;
+        };
+        if !drag.active && (x - drag.start.0).hypot(y - drag.start.1) < threshold {
+            return false;
+        }
+        drag.active = true;
+        self.toolbar.menu_open = false;
+        self.toolbar.hosts_open = false;
+        self.toolbar.touch();
+        self.update_cursor();
+        self.redraw();
+        true
+    }
+
+    pub(super) fn tab_dragging(&self) -> bool {
+        self.tab_drag.is_some_and(|d| d.active)
+    }
+
+    /// The dragged tab has left the bar: letting go now takes it out of the window.
+    fn tab_torn_off(&self) -> bool {
+        let u = self.ui_scale();
+        let bar = self.toolbar.rect(self.win_w(), u);
+        torn_off(bar, self.win_w(), u, self.cursor)
+    }
+
+    /// What letting go of the dragged tab does, for the label at the pointer.
+    pub(super) fn tab_drag_hint(&self) -> Option<&'static str> {
+        if !self.tab_dragging() || !self.tab_torn_off() {
+            return None;
+        }
+        Some(
+            match (self.order.len() > 1, self.other_windows.is_empty()) {
+                (true, true) => "Release to open in a new window",
+                (true, false) => "Release for a new window, or on another window's tabs",
+                (false, _) => "Release on another window's tabs to move it there",
+            },
+        )
+    }
+
+    /// The dragged tab was let go.
+    fn drop_tab(&mut self, drag: TabDrag) {
+        if self.tab_torn_off() {
+            self.tab_move = Some(TabMove::Dropped(
+                drag.id,
+                PhysicalPosition::new(self.cursor.0, self.cursor.1),
+            ));
+        } else {
+            self.switch_to(drag.id); // back in the strip: as good as a click
+        }
+        self.update_cursor();
+        self.redraw();
+    }
+
     pub(super) fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) {
         let overlay = self.overlay_hit();
         if overlay.panel != PanelHit::None {
@@ -367,6 +450,13 @@ impl App {
         }
         self.send_ops(wheel_ops(delta));
     }
+}
+
+/// Whether the pointer at `(x, y)` has pulled a tab out of the bar at `bar` (x, y, w, h).
+fn torn_off(bar: (i32, i32, i32, i32), win_w: i32, u: i32, (x, y): (f64, f64)) -> bool {
+    let margin = f64::from(TEAR_OFF * u);
+    let (top, bottom) = (f64::from(bar.1), f64::from(bar.1 + bar.3));
+    y < top - margin || y > bottom + margin || x < 0.0 || x >= f64::from(win_w)
 }
 
 fn rdp_button(button: MouseButton) -> Option<RdpButton> {
@@ -414,6 +504,18 @@ mod tests {
         assert_eq!(wheel_units(119.6), 120);
         assert_eq!(wheel_units(-1e9), i16::MIN);
         assert_eq!(wheel_units(1e9), i16::MAX);
+    }
+
+    #[test]
+    fn a_tab_tears_off_away_from_the_bar_only() {
+        let bar = (0, 0, 1000, 40);
+        assert!(!torn_off(bar, 1000, 1, (500.0, 20.0)));
+        assert!(!torn_off(bar, 1000, 1, (500.0, 60.0))); // a wobbly hand
+        assert!(torn_off(bar, 1000, 1, (500.0, 70.0)));
+        assert!(!torn_off(bar, 1000, 2, (500.0, 70.0))); // HiDPI: same distance on screen
+        assert!(torn_off(bar, 1000, 1, (500.0, -30.0)));
+        assert!(torn_off(bar, 1000, 1, (-1.0, 20.0)));
+        assert!(torn_off(bar, 1000, 1, (1000.0, 20.0)));
     }
 
     #[test]

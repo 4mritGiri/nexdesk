@@ -229,6 +229,9 @@ pub struct Profile {
     pub vpn: String,
     /// Take that VPN down again after the session (only if NexDesk brought it up).
     pub vpn_down_after: bool,
+    /// Network card address for Wake-on-LAN (`AA:BB:CC:DD:EE:FF`); empty = look it up in the
+    /// ARP cache. Learned automatically while the computer is online on this network.
+    pub mac: String,
 }
 
 impl Profile {
@@ -265,6 +268,7 @@ impl Default for Profile {
             ssh_tunnel: String::new(),
             vpn: String::new(),
             vpn_down_after: false,
+            mac: String::new(),
         }
     }
 }
@@ -319,6 +323,12 @@ impl Profile {
             ssh_tunnel: String::new(),
             vpn: String::new(),
             vpn_down_after: false,
+            // only says where a wake-up packet goes on this network, so any file may set it
+            mac: f
+                .get_str("nexdesk mac")
+                .and_then(crate::discover::parse_mac)
+                .map(crate::discover::format_mac)
+                .unwrap_or_default(),
         }
     }
 
@@ -391,6 +401,12 @@ impl Profile {
                 s.push_str("nexdesk vpn down:i:1\r\n");
             }
         }
+        if let Some(mac) = crate::discover::parse_mac(&self.mac) {
+            s.push_str(&format!(
+                "nexdesk mac:s:{}\r\n",
+                crate::discover::format_mac(mac)
+            ));
+        }
         if !self.ssh_tunnel.trim().is_empty() {
             s.push_str(&format!(
                 "nexdesk ssh tunnel:s:{}\r\n",
@@ -424,6 +440,9 @@ impl Profile {
         }
         if !self.ssh_tunnel.trim().is_empty() {
             crate::sshtunnel::parse(&self.ssh_tunnel)?;
+        }
+        if !self.mac.trim().is_empty() && crate::discover::parse_mac(&self.mac).is_none() {
+            return Err("MAC address is not valid (write it like AA:BB:CC:DD:EE:FF)");
         }
         crate::hooks::validate(&self.pre_command)
             .map_err(|_| "Before-connect command is not valid (check quotes)")?;
@@ -549,6 +568,7 @@ mod tests {
             ssh_tunnel: "ops@bastion.corp:2222".into(),
             vpn: "cdadd5f1-9bc1-3762-98d0-691916c55880".into(),
             vpn_down_after: true,
+            mac: "AA:BB:CC:00:11:22".into(),
         }
     }
 
@@ -646,6 +666,24 @@ mod tests {
         p = sample();
         p.width = 10;
         assert!(p.validate().is_err());
+        p = sample();
+        p.mac = "aa:bb:cc".into();
+        assert!(p.validate().is_err());
+        p.mac.clear();
+        assert!(p.validate().is_ok());
+    }
+
+    #[test]
+    fn mac_is_read_from_any_file_and_normalised() {
+        let f = RdpFile::parse("full address:s:h\r\nnexdesk mac:s:aa-bb-cc-00-11-22\r\n");
+        assert_eq!(Profile::from_rdp("x", &f).mac, "AA:BB:CC:00:11:22");
+        let bad = RdpFile::parse("full address:s:h\r\nnexdesk mac:s:not-a-mac\r\n");
+        assert!(Profile::from_rdp("x", &bad).mac.is_empty());
+        let none = Profile {
+            mac: String::new(),
+            ..sample()
+        };
+        assert!(!none.to_rdp_text().contains("nexdesk mac"));
     }
 
     #[test]

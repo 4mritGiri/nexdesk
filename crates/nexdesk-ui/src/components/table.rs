@@ -993,7 +993,7 @@ pub fn data_table(t: Table, tables: &Tables, cx: &mut Context<NexDeskApp>) -> im
                     let m = e.modifiers();
                     let handled = entity.update(cx, |this, cx| {
                         let any = keys.iter().any(|k| this.tables.is_selected(id, k));
-                        if any || m.shift || m.secondary() {
+                        if any || m.shift || m.secondary(cx) {
                             this.tables.click(id, key.clone(), &keys, m.shift);
                             cx.notify();
                             true

@@ -49,6 +49,10 @@ pub struct Config {
     /// local copies are neither announced nor served; transfers already under way, Send and
     /// remote -> local copies keep working.
     pub share_local: Arc<std::sync::atomic::AtomicBool>,
+    /// Files may cross the clipboard in either direction. Off (administrator policy): file
+    /// transfer is not offered to the server, and file lists or file reads from it are refused;
+    /// text and images still work.
+    pub files: bool,
 }
 
 impl Default for Config {
@@ -64,6 +68,7 @@ impl Default for Config {
             transfers: Transfers::default(),
             history: History::default(),
             share_local: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            files: true,
         }
     }
 }
@@ -216,14 +221,21 @@ pub(crate) fn build_backend(
     });
     let transport = open(events).unwrap_or_else(|| Box::new(NullTransport));
     let tmp_dir = cfg.staging_root.to_string_lossy().into_owned();
+    let files = cfg.files;
     let handle = engine::spawn_with(cfg, sink, transport, tx, rx);
-    LinuxBackend { handle, tmp_dir }
+    LinuxBackend {
+        handle,
+        tmp_dir,
+        files,
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct LinuxBackend {
     pub(crate) handle: EngineHandle,
     tmp_dir: String,
+    /// File transfer allowed (see [`Config::files`]).
+    files: bool,
 }
 
 impl std::fmt::Debug for EngineHandle {
@@ -252,6 +264,9 @@ impl CliprdrBackend for LinuxBackend {
     }
 
     fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
+        if !self.files {
+            return ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES;
+        }
         ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
             | ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED
             | ClipboardGeneralCapabilityFlags::FILECLIP_NO_FILE_PATHS

@@ -37,8 +37,8 @@ Also P1: refuse legacy RDP security and require TLS/NLA.
 * **Consent by default**: incoming connections need an explicit accept unless an admin policy enables unattended access for named identities.
 * **Strong authentication**: TOTP, FIDO2/WebAuthn security keys, device certificates (mTLS) issued by the organisation; no shared "permanent password" as the only factor.
 * **Least privilege per session**: view-only, clipboard, files, audio, tunnels, recording are separate permissions, each default-deny, set by policy file/server.
-* **Tamper-evident audit log**: hash-chained entries, signed, shipped to a SIEM (syslog/OTLP); logs never contain passwords, clipboard text or file contents (already true locally).
-* **Admin policy**: signed policy file/server push (allowed IDs, forced relay, forbidden features, minimum version), enforced in the agent not just the UI.
+* **Tamper-evident audit log**: hash-chained entries, signed, shipped to a SIEM (syslog/OTLP); logs never contain passwords, clipboard text or file contents (already true locally). **RDP client today**: hash-chained local JSON lines plus optional syslog (`nexdesk-core::audit`); not signed yet, and truncating the newest lines is only detectable through the syslog copy.
+* **Admin policy**: signed policy file/server push (allowed IDs, forced relay, forbidden features, minimum version), enforced in the agent not just the UI. **RDP client today**: unsigned `/etc/nexdesk/policy.toml` (root-owned path, no override), enforced in the session engine, clipboard engine and session manager; a broken file fails closed (`nexdesk-core::policy`).
 * **Supply chain**: signed releases and updates, SBOM, `cargo-audit`/`cargo-deny` in CI, reproducible builds, pinned dependencies.
 * **Hardening**: memory-safe Rust only in network paths, fuzzing of the protocol parser, privilege separation (agent service vs UI), sandbox the file-transfer staging area (already confined).
 * **Independent review**: third-party penetration test and cryptographic review before the first non-preview release.

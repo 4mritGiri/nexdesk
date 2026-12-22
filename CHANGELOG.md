@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- gpui comes from crates.io (0.3.0) instead of Zed's `main` branch.
 - UI crate reorganised into `app/`, `shell/`, `screens/` and `components/`; the 3,400 line `app.rs` is split by responsibility.
 - RDP viewer: the 2,850 line `app.rs` is split into `app/` by responsibility (tabs, connection, input, layout, cursor, toolbar, files, dialogs, render, events); the visible session's state is one `Session` value instead of 30 fields copied on every tab switch.
 - One `Button`, one modal scaffold, shared `badge`, `card`, `page_header`, `segmented` and `stat_card` replace per-screen copies.
@@ -10,6 +11,7 @@
 - Connections and Sessions screens use the card and badge design.
 
 ### Added
+- RDP viewer: drag a tab out of the bar to give it its own window, or drop it on another window's tabs to move it there (also in the ⋯ menu). The session keeps running.
 - Vault screen (saved connection passwords, lock/unlock, forget) and Custom Clients screen.
 - `nexdesk-core::clients` and `nexdesk-core::paths`.
 

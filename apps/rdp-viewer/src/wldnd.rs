@@ -3,9 +3,18 @@
 //! winit 0.30 implements drag and drop only on X11, so on a Wayland desktop a file dropped on
 //! the session window was silently ignored. This listens on winit's own Wayland connection
 //! (a separate event queue on a background thread, like `grab.rs`) with a `wl_data_device`,
-//! accepts `text/uri-list` drags over our surface and reports them as [`DropEvent`]s.
+//! accepts `text/uri-list` drags over our windows and reports them as [`DropEvent`]s.
 
-use std::path::PathBuf;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use winit::window::{Window, WindowId};
+
+/// The windows that take drops; the owner keeps it up to date as windows open and close.
+pub type Targets = Arc<Mutex<HashSet<WindowId>>>;
 
 /// What the background listener reports to the window.
 #[derive(Debug)]
@@ -20,7 +29,7 @@ pub enum DropEvent {
 pub use linux::start;
 
 #[cfg(not(target_os = "linux"))]
-pub fn start(_: &winit::window::Window, _: impl Fn(DropEvent) + Send + 'static) {}
+pub fn start(_: &Window, _: Targets, _: impl Fn(WindowId, DropEvent) + Send + 'static) {}
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -28,18 +37,18 @@ mod linux {
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
     use std::sync::Mutex;
 
-    use wayland_client::backend::{Backend, ObjectId};
+    use wayland_client::backend::Backend;
     use wayland_client::globals::{registry_queue_init, GlobalListContents};
     use wayland_client::protocol::wl_data_device_manager::DndAction;
     use wayland_client::protocol::{
-        wl_data_device, wl_data_device_manager, wl_data_offer, wl_registry, wl_seat, wl_surface,
+        wl_data_device, wl_data_device_manager, wl_data_offer, wl_registry, wl_seat,
     };
     use wayland_client::{event_created_child, Connection, Dispatch, Proxy, QueueHandle};
     use winit::raw_window_handle::{
         HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
     };
 
-    use super::DropEvent;
+    use super::{DropEvent, Targets, Window, WindowId};
 
     const URI_LIST: &str = "text/uri-list";
 
@@ -47,18 +56,18 @@ mod linux {
     type Mimes = Mutex<Vec<String>>;
 
     struct State {
-        ours: ObjectId,
+        targets: Targets,
         version: u32,
-        /// The offer currently dragged over our window, with the serial of its enter event.
-        current: Option<(wl_data_offer::WlDataOffer, u32)>,
-        send: Box<dyn Fn(DropEvent) + Send>,
+        /// The offer currently dragged over one of our windows, with the serial of its enter event.
+        current: Option<(wl_data_offer::WlDataOffer, u32, WindowId)>,
+        send: Box<dyn Fn(WindowId, DropEvent) + Send>,
     }
 
     impl State {
         fn leave(&mut self) {
-            if let Some((offer, _)) = self.current.take() {
+            if let Some((offer, _, window)) = self.current.take() {
                 offer.destroy();
-                (self.send)(DropEvent::Hover(false));
+                (self.send)(window, DropEvent::Hover(false));
             }
         }
     }
@@ -137,7 +146,10 @@ mod linux {
                     ..
                 } => {
                     st.leave();
-                    if surface.id() != st.ours || !has_uris(&offer) {
+                    // winit's window id is the address of the surface
+                    let window = WindowId::from(surface.id().as_ptr() as u64);
+                    let ours = st.targets.lock().is_ok_and(|t| t.contains(&window));
+                    if !ours || !has_uris(&offer) {
                         offer.destroy();
                         return;
                     }
@@ -145,20 +157,20 @@ mod linux {
                     if st.version >= 3 {
                         offer.set_actions(DndAction::Copy, DndAction::Copy);
                     }
-                    st.current = Some((offer, serial));
-                    (st.send)(DropEvent::Hover(true));
+                    st.current = Some((offer, serial, window));
+                    (st.send)(window, DropEvent::Hover(true));
                 }
                 wl_data_device::Event::Enter { id: None, .. } | wl_data_device::Event::Leave => {
                     st.leave()
                 }
                 wl_data_device::Event::Motion { .. } => {
                     // keep telling the source we take it (some sources ask on every move)
-                    if let Some((offer, serial)) = &st.current {
+                    if let Some((offer, serial, _)) = &st.current {
                         offer.accept(*serial, Some(URI_LIST.into()));
                     }
                 }
                 wl_data_device::Event::Drop => {
-                    let Some((offer, _)) = st.current.take() else {
+                    let Some((offer, _, window)) = st.current.take() else {
                         return;
                     };
                     let paths = receive(conn, &offer);
@@ -167,9 +179,9 @@ mod linux {
                     }
                     offer.destroy();
                     let _ = conn.flush();
-                    (st.send)(DropEvent::Hover(false));
+                    (st.send)(window, DropEvent::Hover(false));
                     if !paths.is_empty() {
-                        (st.send)(DropEvent::Files(paths));
+                        (st.send)(window, DropEvent::Files(paths));
                     }
                 }
                 // clipboard offers: not ours to keep
@@ -207,23 +219,27 @@ mod linux {
             .collect()
     }
 
-    /// Listen for drops on `window` when it is a Wayland window; does nothing on X11 (winit
-    /// handles drops there).
-    pub fn start(window: &winit::window::Window, send: impl Fn(DropEvent) + Send + 'static) {
+    /// Listen for drops on `targets` when `window` (any of them) is a Wayland window; does
+    /// nothing on X11 (winit handles drops there). Call once per process.
+    pub fn start(
+        window: &Window,
+        targets: Targets,
+        send: impl Fn(WindowId, DropEvent) + Send + 'static,
+    ) {
         let (Ok(wh), Ok(dh)) = (window.window_handle(), window.display_handle()) else {
             return;
         };
-        let (RawWindowHandle::Wayland(w), RawDisplayHandle::Wayland(d)) =
+        let (RawWindowHandle::Wayland(_), RawDisplayHandle::Wayland(d)) =
             (wh.as_raw(), dh.as_raw())
         else {
             return;
         };
-        let (display, surface) = (d.display.as_ptr() as usize, w.surface.as_ptr() as usize);
-        let send: Box<dyn Fn(DropEvent) + Send> = Box::new(send);
+        let display = d.display.as_ptr() as usize;
+        let send: Box<dyn Fn(WindowId, DropEvent) + Send> = Box::new(send);
         let started = std::thread::Builder::new()
             .name("wayland-dnd".into())
             .spawn(move || {
-                if let Err(e) = run(display, surface, send) {
+                if let Err(e) = run(display, targets, send) {
                     tracing::warn!("drag and drop unavailable: {e}");
                 }
             });
@@ -234,16 +250,13 @@ mod linux {
 
     fn run(
         display: usize,
-        surface: usize,
-        send: Box<dyn Fn(DropEvent) + Send>,
+        targets: Targets,
+        send: Box<dyn Fn(WindowId, DropEvent) + Send>,
     ) -> Result<(), String> {
-        // Wrap winit's connection (not ours: never closed here). The window lives as long as
-        // the process, so the pointers stay valid for this thread's lifetime.
+        // Wrap winit's connection (not ours: never closed here). The connection lives as
+        // long as the process, so the pointer stays valid for this thread's lifetime.
         let backend = unsafe { Backend::from_foreign_display(display as *mut _) };
         let conn = Connection::from_backend(backend);
-        let ours =
-            unsafe { ObjectId::from_ptr(wl_surface::WlSurface::interface(), surface as *mut _) }
-                .map_err(|e| e.to_string())?;
         let (globals, mut queue) =
             registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
         let qh = queue.handle();
@@ -255,7 +268,7 @@ mod linux {
             .map_err(|_| "no wl_seat".to_string())?;
         let _device = manager.get_data_device(&seat, &qh, ());
         let mut st = State {
-            ours,
+            targets,
             version: manager.version(),
             current: None,
             send,

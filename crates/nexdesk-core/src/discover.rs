@@ -325,6 +325,15 @@ pub fn probe_host_detail(host: &str, timeout: Duration) -> Probe {
     }
 }
 
+/// MAC address of `ip` from the ARP cache, when it is an IPv4 neighbour on this network.
+/// `None` for IPv6 and for computers behind a router (their packets come from the router).
+pub fn neighbour_mac(ip: IpAddr) -> Option<[u8; 6]> {
+    match ip {
+        IpAddr::V4(v4) => arp_lookup(v4),
+        IpAddr::V6(_) => None,
+    }
+}
+
 /// MAC address of an IPv4 neighbour from the operating system's ARP cache.
 fn arp_lookup(ip: Ipv4Addr) -> Option<[u8; 6]> {
     let text = std::fs::read_to_string("/proc/net/arp").ok().or_else(|| {
@@ -345,8 +354,9 @@ fn arp_lookup(ip: Ipv4Addr) -> Option<[u8; 6]> {
         .filter(|m| *m != [0u8; 6])
 }
 
-fn parse_mac(token: &str) -> Option<[u8; 6]> {
-    let parts: Vec<&str> = token.split(|c| c == ':' || c == '-').collect();
+/// A MAC address written `aa:bb:cc:dd:ee:ff` or `aa-bb-cc-dd-ee-ff` (any case).
+pub fn parse_mac(token: &str) -> Option<[u8; 6]> {
+    let parts: Vec<&str> = token.trim().split(|c| c == ':' || c == '-').collect();
     if parts.len() != 6 {
         return None;
     }
@@ -369,9 +379,33 @@ pub fn magic_packet(mac: [u8; 6]) -> Vec<u8> {
     p
 }
 
-/// Send a Wake-on-LAN packet to `host`. The MAC address comes from the ARP cache, so the
-/// computer must be on this network and have been seen recently.
-pub fn wake_on_lan(host: &str) -> Result<String, String> {
+/// `AA:BB:CC:DD:EE:FF`.
+pub fn format_mac(mac: [u8; 6]) -> String {
+    format!(
+        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+    )
+}
+
+/// Send a Wake-on-LAN packet for `host`. `saved_mac` (the connection's stored network card
+/// address) is used when it is valid; otherwise the address comes from the ARP cache, which
+/// only knows computers on this network that were online in the last few minutes.
+pub fn wake_on_lan(host: &str, saved_mac: &str) -> Result<String, String> {
+    let mac = match parse_mac(saved_mac) {
+        Some(mac) => mac,
+        None => arp_mac_of(host)?,
+    };
+    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    socket.set_broadcast(true).map_err(|e| e.to_string())?;
+    let packet = magic_packet(mac);
+    socket
+        .send_to(&packet, (Ipv4Addr::BROADCAST, 9))
+        .map_err(|e| format!("Could not send the packet: {e}"))?;
+    Ok(format!("Wake-on-LAN packet sent to {}", format_mac(mac)))
+}
+
+/// MAC address of `host` from the ARP cache.
+fn arp_mac_of(host: &str) -> Result<[u8; 6], String> {
     let (name, _) = split_host_port(host);
     let ip = (name.as_str(), 0)
         .to_socket_addrs()
@@ -381,19 +415,12 @@ pub fn wake_on_lan(host: &str) -> Result<String, String> {
             IpAddr::V6(_) => None,
         })
         .ok_or_else(|| format!("{name} has no IPv4 address"))?;
-    let mac = arp_lookup(ip).ok_or_else(|| {
-        format!("No MAC address known for {ip}. Wake-on-LAN needs a computer on this network that has been seen recently.")
-    })?;
-    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-    socket.set_broadcast(true).map_err(|e| e.to_string())?;
-    let packet = magic_packet(mac);
-    socket
-        .send_to(&packet, (Ipv4Addr::BROADCAST, 9))
-        .map_err(|e| format!("Could not send the packet: {e}"))?;
-    Ok(format!(
-        "Wake-on-LAN packet sent to {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
-    ))
+    arp_lookup(ip).ok_or_else(|| {
+        format!(
+            "No MAC address known for {ip}. Enter it in the connection's Advanced settings, or \
+             open the Connections page once while the computer is on so NexDesk can learn it."
+        )
+    })
 }
 
 #[cfg(test)]
@@ -433,5 +460,28 @@ mod probe_tests {
             Some([0xaa, 0xbb, 0xcc, 0, 0x11, 0x22])
         );
         assert_eq!(parse_mac("192.168.1.1"), None);
+        assert_eq!(
+            parse_mac(" AA:BB:CC:00:11:2 "),
+            Some([0xaa, 0xbb, 0xcc, 0, 0x11, 2])
+        );
+        assert_eq!(parse_mac("aa:bb:cc:00:11:223"), None);
+        assert_eq!(
+            format_mac([0xaa, 0xbb, 0xcc, 0, 0x11, 2]),
+            "AA:BB:CC:00:11:02"
+        );
+    }
+
+    #[test]
+    fn saved_mac_is_used_without_the_arp_cache() {
+        // 192.0.2.0/24 is a documentation network: never in the ARP cache.
+        let sent = wake_on_lan("192.0.2.7", "aa:bb:cc:00:11:22");
+        // A sandbox may forbid broadcasts; anything else must have used the saved address.
+        match sent {
+            Ok(msg) => assert!(msg.ends_with("AA:BB:CC:00:11:22"), "{msg}"),
+            Err(e) => assert!(e.starts_with("Could not send"), "{e}"),
+        }
+        assert!(wake_on_lan("192.0.2.7", "")
+            .unwrap_err()
+            .contains("No MAC address"));
     }
 }

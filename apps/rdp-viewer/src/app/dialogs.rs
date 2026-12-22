@@ -5,10 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use winit::{
-    event_loop::ActiveEventLoop,
-    keyboard::{KeyCode, PhysicalKey},
-};
+use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::{
     tls::CertInfo,
@@ -36,10 +33,10 @@ impl App {
     }
 
     /// Show an error box for the visible session; closing it closes the session's tab.
-    /// Without a window there is nothing to show it in, so the app exits.
-    pub(super) fn show_error(&mut self, el: &ActiveEventLoop, heading: &str, msg: &str) {
+    /// Without a window there is nothing to show it in, so it counts as closed.
+    pub(super) fn show_error(&mut self, heading: &str, msg: &str) {
         if self.window.is_none() {
-            el.exit();
+            self.closed = true;
             return;
         }
         self.session.failed = true;
@@ -65,7 +62,7 @@ impl App {
     }
 
     /// The user accepted or rejected the open dialog.
-    pub(super) fn resolve_modal(&mut self, accept: bool, el: &ActiveEventLoop) {
+    pub(super) fn resolve_modal(&mut self, accept: bool) {
         let Some(modal) = self.session.modal.take() else {
             return;
         };
@@ -75,13 +72,13 @@ impl App {
         }
         if let Some(rx) = self.close_all_rx.take() {
             if rx.try_recv().unwrap_or(false) {
-                self.close_all(el);
+                self.close_all();
                 return;
             }
         } else if was_error {
             // a plain error box: closing it ends that session's tab
             let id = self.session.id;
-            self.close_tab(el, id);
+            self.close_tab(id);
             return;
         }
         self.redraw();
@@ -99,7 +96,7 @@ impl App {
     }
 
     /// Enter and Escape in a dialog (other keys are ignored while one is open).
-    pub(super) fn on_modal_key(&mut self, el: &ActiveEventLoop, key: PhysicalKey) {
+    pub(super) fn on_modal_key(&mut self, key: PhysicalKey) {
         let Some(modal) = &self.session.modal else {
             return;
         };
@@ -119,17 +116,17 @@ impl App {
             // Enter only accepts when the dialog has an accept button and the user is not
             // looking at a "changed certificate" warning (those need a click).
             let accept = modal.accept.is_some() && modal.accent != ui::DANGER;
-            self.resolve_modal(accept, el);
+            self.resolve_modal(accept);
         } else if escape {
-            self.resolve_modal(false, el);
+            self.resolve_modal(false);
         }
     }
 
     /// A left click released over the open dialog.
-    pub(super) fn on_modal_click(&mut self, el: &ActiveEventLoop) {
+    pub(super) fn on_modal_click(&mut self) {
         match self.modal_hit() {
-            ModalHit::Accept => self.resolve_modal(true, el),
-            ModalHit::Reject => self.resolve_modal(false, el),
+            ModalHit::Accept => self.resolve_modal(true),
+            ModalHit::Reject => self.resolve_modal(false),
             ModalHit::Choice(i) => self.resolve_choice(i),
             ModalHit::None => {}
         }

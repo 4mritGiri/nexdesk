@@ -1,5 +1,5 @@
-//! The winit event loop: creating the window, routing window and user events to the code that
-//! owns them, and running the timers between events.
+//! One window's part of the event loop: creating it, routing its events to the code that owns
+//! them, and running the timers between events.
 
 use std::{
     sync::{mpsc::Sender, Arc},
@@ -9,11 +9,10 @@ use std::{
 use ironrdp_client::rdp::RdpInputEvent;
 use nexdesk_core::logs::Level;
 use winit::{
-    application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, ControlFlow},
-    window::{Fullscreen, Window, WindowAttributes, WindowId},
+    event_loop::ActiveEventLoop,
+    window::{Fullscreen, Window, WindowAttributes},
 };
 
 use crate::{ipc::Spec, tls::CertInfo};
@@ -38,42 +37,47 @@ const FOCUS_CARD: Duration = Duration::from_secs(6);
 /// Slack added to the next wake-up, so the deadline has surely passed.
 const WAKE_SLACK: Duration = Duration::from_millis(5);
 
-impl ApplicationHandler<UserEvent> for App {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
+impl App {
+    /// Create the window and start its first connection.
+    pub(super) fn open(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
         if let Err(msg) = self.create_window(el) {
             self.failure = Some(msg);
-            el.exit();
+            self.closed = true;
             return;
         }
         if let Some(spec) = self.first.take() {
+            let maximized = nexdesk_core::winsize::load(&spec.profile).is_some_and(|g| g.maximized);
+            if let (Some(w), true, false) = (&self.window, maximized, self.start_fullscreen) {
+                w.set_maximized(true);
+            }
             if let Err(msg) = self.add_session(&spec, None) {
                 let msg = format!("cannot start the connection: {msg}");
                 self.failure = Some(msg.clone());
-                el.exit();
+                self.closed = true;
                 eprintln!("Error: {msg}");
             }
         }
     }
 
-    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
+    pub(super) fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Toast(text) => self.show_toast(text),
             UserEvent::PickedFiles(id, paths) => self.on_picked_files(id, paths),
             UserEvent::NewSession { spec, ack, end } => self.on_new_session(&spec, &ack, end),
-            UserEvent::CloseSession(id) => self.close_tab(el, id),
+            UserEvent::CloseSession(id) => self.close_tab(id),
             UserEvent::SessionError(id, msg) => {
-                self.with_session(el, id, |app, el| {
-                    app.fail_session(el, "Connection failed", &msg);
+                self.with_session(id, |app| {
+                    app.fail_session("Connection failed", &msg);
                 });
             }
             UserEvent::Reconnect(id) => {
-                self.with_session(el, id, |app, el| app.reconnect_now(el));
+                self.with_session(id, |app| app.reconnect_now());
             }
-            UserEvent::Drop(crate::wldnd::DropEvent::Hover(on)) => self.set_drop_hover(on),
-            UserEvent::Drop(crate::wldnd::DropEvent::Files(paths)) => {
+            UserEvent::Drop(_, crate::wldnd::DropEvent::Hover(on)) => self.set_drop_hover(on),
+            UserEvent::Drop(_, crate::wldnd::DropEvent::Files(paths)) => {
                 self.set_drop_hover(false);
                 for p in paths {
                     self.on_dropped_file(p);
@@ -82,16 +86,16 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::FocusProfile(name, reply) => self.on_focus_profile(&name, &reply),
             UserEvent::CertPrompt(id, info, reply) => self.on_cert_prompt(id, &info, reply),
             UserEvent::Rdp(id, event) => {
-                self.with_session(el, id, |app, el| app.handle_rdp(el, event));
+                self.with_session(id, |app| app.handle_rdp(el, event));
             }
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    pub(super) fn window_event(&mut self, event: WindowEvent) {
         self.toolbar.docked = self.docked();
         self.sync_tabs();
         match event {
-            WindowEvent::CloseRequested => self.on_close_requested(el),
+            WindowEvent::CloseRequested => self.on_close_requested(),
             WindowEvent::HoveredFile(_) => self.set_drop_hover(true),
             WindowEvent::HoveredFileCancelled => self.set_drop_hover(false),
             WindowEvent::DroppedFile(path) => {
@@ -112,10 +116,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.sync_grab();
             }
-            WindowEvent::KeyboardInput { event, .. } => self.on_keyboard_input(el, &event),
+            WindowEvent::KeyboardInput { event, .. } => self.on_keyboard_input(&event),
             WindowEvent::CursorMoved { position, .. } => self.on_cursor_moved(position),
             WindowEvent::MouseInput { state, button, .. } => {
-                self.on_mouse_input(el, state, button);
+                self.on_mouse_input(state, button);
             }
             WindowEvent::MouseWheel { delta, .. } => self.on_mouse_wheel(delta),
             _ => {}
@@ -124,11 +128,11 @@ impl ApplicationHandler<UserEvent> for App {
 
     /// Give the keyboard back while the window and display still exist. Tearing the
     /// grab down after winit has closed the display is what crashed on close.
-    fn exiting(&mut self, _el: &ActiveEventLoop) {
+    pub(super) fn exiting(&mut self) {
         if self.session.id != 0 {
             self.remember_geometry();
+            nexdesk_core::live::remove(&self.session.log_profile);
         }
-        nexdesk_core::live::remove(&self.session.log_profile);
         for p in &self.parked {
             nexdesk_core::live::remove(&p.session.log_profile);
         }
@@ -137,7 +141,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+    /// Run the timers that are due; returns when the next one is.
+    pub(super) fn run_timers(&mut self) -> Option<Instant> {
         let now = Instant::now();
         self.send_pending_resize(now);
         self.flush_dropped_files(now);
@@ -178,36 +183,22 @@ impl ApplicationHandler<UserEvent> for App {
             transfer_tick,
             Some(self.publish_at),
         ];
-        el.set_control_flow(match deadlines.into_iter().flatten().min() {
-            Some(d) => ControlFlow::WaitUntil(d + WAKE_SLACK),
-            None => ControlFlow::Wait,
-        });
+        deadlines
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|d| d + WAKE_SLACK)
     }
-}
 
-impl App {
-    fn create_window(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+    pub(super) fn create_window(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
         let window = el
             .create_window(self.window_attributes(el))
             .map(Arc::new)
             .map_err(|e| format!("cannot create window: {e}"))?;
-        let maximized = self
-            .first
-            .as_ref()
-            .and_then(|f| nexdesk_core::winsize::load(&f.profile))
-            .is_some_and(|g| g.maximized);
-        if maximized && !self.start_fullscreen {
-            window.set_maximized(true);
-        }
         let context = softbuffer::Context::new(window.clone())
             .map_err(|e| format!("cannot draw in the window: {e}"))?;
         let surface = softbuffer::Surface::new(&context, window.clone())
             .map_err(|e| format!("cannot draw in the window: {e}"))?;
-        // winit only reports file drops on X11; on Wayland they are received here
-        let proxy = self.proxy.clone();
-        crate::wldnd::start(&window, move |e| {
-            let _ = proxy.send_event(UserEvent::Drop(e));
-        });
         self.window = Some(window);
         self.context = Some(context);
         self.surface = Some(surface);
@@ -312,21 +303,21 @@ impl App {
         self.show_cert_prompt(info, reply);
     }
 
-    fn raise_window(&self) {
+    pub(super) fn raise_window(&self) {
         if let Some(w) = &self.window {
             w.set_minimized(false);
             w.focus_window();
         }
     }
 
-    fn on_close_requested(&mut self, el: &ActiveEventLoop) {
+    fn on_close_requested(&mut self) {
         if self.close_all_rx.is_some() {
             return;
         }
         if self.order.len() <= 1 {
             self.decline_modal();
         }
-        self.request_close_window(el);
+        self.request_close_window();
     }
 
     fn on_resized(&mut self, size: PhysicalSize<u32>) {

@@ -6,11 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use winit::event_loop::ActiveEventLoop;
-
 use crate::ui::BarHit;
 
-use super::{App, UserEvent};
+use super::{windows::TabMove, App, UserEvent};
 
 /// How long the security card stays up after the Security button.
 const SECURITY_CARD: Duration = Duration::from_secs(30);
@@ -20,7 +18,7 @@ const HISTORY_PREVIEW_CHARS: usize = 22;
 
 impl App {
     /// The user released the pointer on toolbar part `hit`.
-    pub(super) fn bar_action(&mut self, hit: BarHit, el: &ActiveEventLoop) {
+    pub(super) fn bar_action(&mut self, hit: BarHit) {
         self.close_menus_for(hit);
         match hit {
             BarHit::Menu => {
@@ -30,7 +28,7 @@ impl App {
             BarHit::Quality => self.toolbar.quality_open = !self.toolbar.quality_open,
             BarHit::QualityPick(i) => {
                 self.toolbar.quality_open = false;
-                self.apply_quality(el, i);
+                self.apply_quality(i);
             }
             BarHit::Files => {
                 self.files_open = !self.files_open;
@@ -41,10 +39,10 @@ impl App {
                 self.toggle_fullscreen();
             }
             BarHit::End => {
-                self.request_close_window(el);
+                self.request_close_window();
                 return;
             }
-            BarHit::Close => self.request_close_window(el),
+            BarHit::Close => self.request_close_window(),
             BarHit::Send => self.pick_files(),
             BarHit::Pull => self.pull_files(),
             BarHit::History(i) => self.offer_history_item(i),
@@ -75,7 +73,7 @@ impl App {
             }
             BarHit::TabClose(i) => {
                 if let Some(id) = self.order.get(i).copied() {
-                    self.close_tab(el, id);
+                    self.close_tab(id);
                 }
                 return;
             }
@@ -83,6 +81,12 @@ impl App {
                 self.toolbar.hosts_open = !self.toolbar.hosts_open;
                 if self.toolbar.hosts_open {
                     self.toolbar.hosts = saved_hosts();
+                }
+            }
+            BarHit::PopOut => self.tab_move = Some(TabMove::NewWindow(self.session.id)),
+            BarHit::MoveTo(i) => {
+                if let Some(to) = self.other_windows.get(i).copied() {
+                    self.tab_move = Some(TabMove::Window(self.session.id, to));
                 }
             }
             BarHit::Host(i) => {

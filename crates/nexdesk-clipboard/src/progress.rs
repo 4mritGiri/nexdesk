@@ -11,6 +11,8 @@ const KEEP: usize = 50;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransferState {
+    /// Waiting for its turn (downloads of a multi-file Pull); see [`Transfers::prioritize`].
+    Queued,
     Running,
     Done,
     Failed(String),
@@ -83,6 +85,33 @@ struct Inner {
     collision: Option<CollisionAsk>,
     /// Folder the last Pull saved into ("Open folder").
     saved_dir: Option<PathBuf>,
+    /// Queued downloads in the order they will run (front = next).
+    queue: Vec<u64>,
+}
+
+impl Inner {
+    fn push(&mut self, name: &str, upload: bool, total: u64, state: TransferState) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        self.list.push(Transfer {
+            id,
+            name: name.to_string(),
+            upload,
+            total,
+            done: 0,
+            state,
+            paused: false,
+        });
+        // Forget the oldest finished rows; running and queued ones always stay visible.
+        let mut extra = self.list.len().saturating_sub(KEEP);
+        self.list.retain(|t| {
+            let drop =
+                extra > 0 && matches!(t.state, TransferState::Done | TransferState::Failed(_));
+            extra -= usize::from(drop);
+            !drop
+        });
+        id
+    }
 }
 
 /// Shared transfer registry (cheap to clone).
@@ -96,23 +125,62 @@ impl Transfers {
     }
 
     pub fn start(&self, name: &str, upload: bool, total: u64) -> u64 {
+        self.with(|i| i.push(name, upload, total, TransferState::Running))
+    }
+
+    /// Add a download that waits for its turn (`total` 0 = size not known yet).
+    pub fn enqueue(&self, name: &str, total: u64) -> u64 {
         self.with(|i| {
-            i.next += 1;
-            let id = i.next;
-            i.list.push(Transfer {
-                id,
-                name: name.to_string(),
-                upload,
-                total,
-                done: 0,
-                state: TransferState::Running,
-                paused: false,
-            });
-            if i.list.len() > KEEP {
-                let drop = i.list.len() - KEEP;
-                i.list.drain(..drop);
-            }
+            let id = i.push(name, false, total, TransferState::Queued);
+            i.queue.push(id);
             id
+        })
+    }
+
+    /// The first queued transfer among `ids`, now marked running; `None` when none is left.
+    /// Transfers cancelled while queued are never returned.
+    pub fn next_queued(&self, ids: &[u64]) -> Option<u64> {
+        self.with(|i| {
+            let at = i.queue.iter().position(|id| ids.contains(id))?;
+            let id = i.queue.remove(at);
+            if let Some(t) = i.list.iter_mut().find(|t| t.id == id) {
+                t.state = TransferState::Running;
+            }
+            Some(id)
+        })
+    }
+
+    /// Download queued transfer `id` next. Returns false when it is not queued or already next.
+    pub fn prioritize(&self, id: u64) -> bool {
+        self.with(|i| match i.queue.iter().position(|q| *q == id) {
+            Some(at) if at > 0 => {
+                i.queue.remove(at);
+                i.queue.insert(0, id);
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Mark every transfer among `ids` that is still queued as failed with `reason` (the
+    /// download stopped before reaching it).
+    pub fn abandon_queued(&self, ids: &[u64], reason: &str) {
+        self.with(|i| {
+            i.queue.retain(|id| !ids.contains(id));
+            for t in i.list.iter_mut().filter(|t| ids.contains(&t.id)) {
+                if t.state == TransferState::Queued {
+                    t.state = TransferState::Failed(reason.to_string());
+                }
+            }
+        })
+    }
+
+    /// Size of a transfer learned after it was queued.
+    pub fn set_total(&self, id: u64, total: u64) {
+        self.with(|i| {
+            if let Some(t) = i.list.iter_mut().find(|t| t.id == id) {
+                t.total = total;
+            }
         })
     }
 
@@ -144,13 +212,15 @@ impl Transfers {
         })
     }
 
-    /// Stop transfer `id` (from the panel). Returns false when it is not running.
+    /// Stop transfer `id` (from the panel); a queued one is skipped. Returns false when it is
+    /// neither running nor queued.
     pub fn cancel(&self, id: u64) -> bool {
         self.with(|i| match i.list.iter_mut().find(|t| t.id == id) {
-            Some(t) if t.state == TransferState::Running => {
+            Some(t) if matches!(t.state, TransferState::Running | TransferState::Queued) => {
                 t.state = TransferState::Failed("cancelled".into());
                 t.paused = false;
                 i.cancelled.insert(id);
+                i.queue.retain(|q| *q != id);
                 true
             }
             _ => false,
@@ -220,13 +290,40 @@ impl Transfers {
         self.with(|i| i.saved_dir.clone())
     }
 
-    /// Newest first.
+    /// Running transfers (newest first), then queued ones in the order they will run, then
+    /// finished ones (newest first).
     pub fn snapshot(&self) -> Vec<Transfer> {
-        self.with(|i| i.list.iter().rev().cloned().collect())
+        self.with(|i| {
+            let mut out: Vec<Transfer> = Vec::with_capacity(i.list.len());
+            out.extend(
+                i.list
+                    .iter()
+                    .rev()
+                    .filter(|t| t.state == TransferState::Running)
+                    .cloned(),
+            );
+            out.extend(
+                i.queue
+                    .iter()
+                    .filter_map(|id| i.list.iter().find(|t| t.id == *id))
+                    .cloned(),
+            );
+            out.extend(
+                i.list
+                    .iter()
+                    .rev()
+                    .filter(|t| matches!(t.state, TransferState::Done | TransferState::Failed(_)))
+                    .cloned(),
+            );
+            out
+        })
     }
 
     pub fn clear_finished(&self) {
-        self.with(|i| i.list.retain(|t| t.state == TransferState::Running));
+        self.with(|i| {
+            i.list
+                .retain(|t| matches!(t.state, TransferState::Running | TransferState::Queued))
+        });
     }
 }
 
@@ -258,8 +355,61 @@ mod tests {
         assert!(t.cancel(c) && t.is_cancelled(c) && !t.cancel(c));
         t.finish(c, Ok(()));
         assert_eq!(
-            t.snapshot()[0].state,
-            TransferState::Failed("cancelled".into())
+            t.snapshot()
+                .iter()
+                .find(|x| x.id == c)
+                .map(|x| x.state.clone()),
+            Some(TransferState::Failed("cancelled".into()))
         );
+    }
+
+    #[test]
+    fn queued_downloads_run_in_queue_order_and_can_jump_ahead() {
+        let t = Transfers::default();
+        let a = t.enqueue("a", 10);
+        let b = t.enqueue("b", 10);
+        let c = t.enqueue("c", 0);
+        let other = t.enqueue("from another pull", 10);
+        let ids = [a, b, c];
+        assert_eq!(t.snapshot()[0].state, TransferState::Queued);
+        assert!(t.prioritize(c) && !t.prioritize(c), "already next");
+        assert!(!t.prioritize(999));
+        assert_eq!(t.next_queued(&ids), Some(c));
+        t.set_total(c, 5);
+        // running first, then the queue in order
+        let order: Vec<u64> = t.snapshot().iter().map(|x| x.id).collect();
+        assert_eq!(order, vec![c, a, b, other]);
+        assert_eq!(t.snapshot()[0].total, 5);
+        assert!(t.cancel(a), "a queued download can be skipped");
+        assert!(!t.prioritize(a));
+        t.finish(c, Ok(()));
+        assert_eq!(t.next_queued(&ids), Some(b));
+        assert_eq!(
+            t.next_queued(&ids),
+            None,
+            "a was cancelled, other is not ours"
+        );
+        t.abandon_queued(&[other], "stopped");
+        assert_eq!(
+            t.snapshot()
+                .iter()
+                .find(|x| x.id == other)
+                .map(|x| x.state.clone()),
+            Some(TransferState::Failed("stopped".into()))
+        );
+    }
+
+    #[test]
+    fn only_finished_rows_are_forgotten() {
+        let t = Transfers::default();
+        let done = t.start("old", false, 1);
+        t.finish(done, Ok(()));
+        let queued: Vec<u64> = (0..KEEP + 5)
+            .map(|n| t.enqueue(&format!("f{n}"), 1))
+            .collect();
+        let snap = t.snapshot();
+        assert_eq!(snap.len(), KEEP + 5, "every queued row stays");
+        assert!(snap.iter().all(|x| x.id != done));
+        assert_eq!(snap[0].id, queued[0]);
     }
 }

@@ -501,6 +501,10 @@ pub enum BarHit {
     Quality,
     /// Menu: image quality choice `i` ([`QUALITY_CHOICES`]).
     QualityPick(u8),
+    /// Menu: move the visible tab to a new window.
+    PopOut,
+    /// Menu: move the visible tab to other window `i` ([`Toolbar::windows`]).
+    MoveTo(usize),
     /// Inside the open menu, but not on a clickable row.
     MenuBody,
     /// Menu: put clipboard-history entry `i` on the remote clipboard.
@@ -585,6 +589,8 @@ pub struct Toolbar {
     pub actual: bool,
     /// One entry per open session, in tab order.
     pub tabs: Vec<TabInfo>,
+    /// Titles of the other open windows, to move a tab to.
+    pub windows: Vec<String>,
     shown_until: Option<Instant>,
     /// Where the floating bar sits; the user drags it to any corner or edge centre.
     pub edge: BarEdge,
@@ -645,6 +651,7 @@ impl Toolbar {
             paused: false,
             actual: false,
             tabs,
+            windows: Vec::new(),
             shown_until: None,
             edge: BarEdge::Top,
             align: BarAlign::Center,
@@ -1037,6 +1044,24 @@ impl Toolbar {
                     "Pin toolbar".into()
                 },
                 right: String::new(),
+            });
+        }
+        if self.tabs.len() > 1 {
+            v.push(MenuRow::Item {
+                hit: BarHit::PopOut,
+                icon: Icon::Expand,
+                tint: DIM,
+                label: "Move tab to new window".into(),
+                right: String::new(),
+            });
+        }
+        for (i, title) in self.windows.iter().enumerate() {
+            v.push(MenuRow::Item {
+                hit: BarHit::MoveTo(i),
+                icon: Icon::Shrink,
+                tint: DIM,
+                label: "Move tab to window".into(),
+                right: title.clone(),
             });
         }
         if !self.history.is_empty() {
@@ -2381,6 +2406,23 @@ mod tests {
         );
         assert_eq!(t.hit(1920, 1, (plus + 8) as f64, 20.0), BarHit::NewTab);
         assert_eq!(t.hit(1920, 1, (plus + 8) as f64, 2.0), BarHit::Bar);
+    }
+
+    #[test]
+    fn the_menu_offers_only_possible_tab_moves() {
+        let mut t = sample_bar(true);
+        t.tabs.truncate(1);
+        let has = |t: &Toolbar, want: BarHit| {
+            t.menu_rows()
+                .iter()
+                .any(|r| matches!(r, MenuRow::Item { hit, .. } if *hit == want))
+        };
+        // the only tab of the only window has nowhere to go
+        assert!(!has(&t, BarHit::PopOut) && !has(&t, BarHit::MoveTo(0)));
+        t.windows = vec!["Office PC".into()];
+        assert!(!has(&t, BarHit::PopOut) && has(&t, BarHit::MoveTo(0)));
+        t.tabs.push(t.tabs[0].clone());
+        assert!(has(&t, BarHit::PopOut) && !has(&t, BarHit::MoveTo(1)));
     }
 
     #[test]

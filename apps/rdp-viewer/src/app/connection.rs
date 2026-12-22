@@ -93,13 +93,13 @@ impl App {
             RdpOutputEvent::PointerPosition { .. } => {}
             RdpOutputEvent::ConnectionFailure(e) => {
                 let msg = crate::diag::explain("connection failed", &e);
-                self.fail_session(el, "Connection failed", &msg);
+                self.fail_session("Connection failed", &msg);
             }
             RdpOutputEvent::Terminated(Ok(reason)) => {
                 eprintln!("session ended: {reason:?}");
                 self.log_connection(Level::Info, "Disconnected", &format!("{reason:?}"));
                 let back = self.return_to;
-                self.close_current(el, back);
+                self.close_current(back);
             }
             RdpOutputEvent::Terminated(Err(e)) => {
                 // the whole chain: "[payload error] PDU error" alone hides which PDU and why
@@ -108,7 +108,7 @@ impl App {
                     Some(hint) => format!("{hint}\n\nDetails: {cause}"),
                     None => format!("session error: {cause}"),
                 };
-                self.fail_session(el, "Session ended", &msg);
+                self.fail_session("Session ended", &msg);
             }
         }
     }
@@ -188,14 +188,14 @@ impl App {
     }
 
     /// The session failed with `msg`: reconnect if that is worth it, else show the error.
-    pub(super) fn fail_session(&mut self, el: &ActiveEventLoop, heading: &str, msg: &str) {
+    pub(super) fn fail_session(&mut self, heading: &str, msg: &str) {
         tracing::error!(profile = %self.session.log_profile, "{heading}: {msg}");
         self.log_connection(Level::Error, "Failed", msg);
         if self.schedule_reconnect(msg) {
             return;
         }
         self.failure = Some(msg.to_string());
-        self.show_error(el, heading, msg);
+        self.show_error(heading, msg);
     }
 
     /// Ask the server for a desktop of the window's size once `delay` has passed without
@@ -248,7 +248,7 @@ impl App {
     /// The menu's image quality choice `i` (see [`crate::ui::QUALITY_CHOICES`]): connection
     /// speed and picture mode are agreed when connecting, so the session reconnects with the
     /// new setting (this session only; the saved connection keeps its own).
-    pub(super) fn apply_quality(&mut self, el: &ActiveEventLoop, i: u8) {
+    pub(super) fn apply_quality(&mut self, i: u8) {
         let Some(old) = self.session.spec.clone() else {
             return;
         };
@@ -272,12 +272,12 @@ impl App {
         // reconnect at once through the usual path; the toast replaces "Reconnected"
         self.session.retry = self.session.retry.max(1);
         self.session.reconnect_note = Some(format!("Image quality: {label}"));
-        self.reconnect_now(el);
+        self.reconnect_now();
         self.session.stage = format!("Applying image quality: {label}");
         self.show_toast(format!("Applying image quality: {label}…"));
     }
 
-    pub(super) fn reconnect_now(&mut self, el: &ActiveEventLoop) {
+    pub(super) fn reconnect_now(&mut self) {
         let Some(spec) = self.session.spec.clone().filter(|_| self.session.retry > 0) else {
             return;
         };
@@ -289,7 +289,7 @@ impl App {
                 let msg = format!("cannot reconnect: {e:#}");
                 if !self.schedule_reconnect(&msg) {
                     self.failure = Some(msg.clone());
-                    self.show_error(el, "Connection lost", &msg);
+                    self.show_error("Connection lost", &msg);
                 }
                 return;
             }

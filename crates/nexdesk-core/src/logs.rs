@@ -263,8 +263,21 @@ pub fn clear(kind: Kind) {
 }
 
 // ---- convenience writers used by the engines -------------------------------------------
+// Connection, file and alarm entries also go to the audit log (`crate::audit`); console
+// entries do not (they are diagnostics, not events).
 
 pub fn connection(level: Level, event: &str, profile: &str, host: &str, user: &str, detail: &str) {
+    crate::audit::record(
+        "connection",
+        &[
+            ("level", level.code()),
+            ("what", event),
+            ("connection", profile),
+            ("host", host),
+            ("user", user),
+            ("detail", detail),
+        ],
+    );
     append(
         Kind::Connection,
         level,
@@ -279,6 +292,11 @@ pub fn set_context_host(host: &str) {
     let _ = CONTEXT_HOST.set(host.to_string());
 }
 
+/// The computer set with [`set_context_host`] (empty when none was).
+pub fn context_host() -> &'static str {
+    CONTEXT_HOST.get().map(String::as_str).unwrap_or("")
+}
+
 pub fn file(level: Level, direction: &str, items: usize, bytes: u64, status: &str, host: &str) {
     let host = if host.is_empty() {
         CONTEXT_HOST.get().map(String::as_str).unwrap_or("")
@@ -290,6 +308,17 @@ pub fn file(level: Level, direction: &str, items: usize, bytes: u64, status: &st
     } else {
         human_size(bytes)
     };
+    crate::audit::record(
+        "file",
+        &[
+            ("level", level.code()),
+            ("direction", direction),
+            ("items", &items.to_string()),
+            ("bytes", &bytes.to_string()),
+            ("status", status),
+            ("host", host),
+        ],
+    );
     append(
         Kind::File,
         level,
@@ -298,6 +327,15 @@ pub fn file(level: Level, direction: &str, items: usize, bytes: u64, status: &st
 }
 
 pub fn alarm(level: Level, title: &str, host: &str, detail: &str) {
+    crate::audit::record(
+        "alarm",
+        &[
+            ("level", level.code()),
+            ("what", title),
+            ("host", host),
+            ("detail", detail),
+        ],
+    );
     append(Kind::Alarm, level, &[title, host, detail]);
 }
 

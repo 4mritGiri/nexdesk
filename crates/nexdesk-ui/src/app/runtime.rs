@@ -120,63 +120,68 @@ pub fn run(engine_path: std::path::PathBuf, connect: Option<String>) {
                 WindowBounds::Windowed(bounds)
             };
 
-            let manager = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(window_bounds),
-                        titlebar: None,
-                        window_decorations: Some(WindowDecorations::Client),
-                        window_background: WindowBackgroundAppearance::Transparent,
-                        window_min_size: Some(size(px(760.), px(480.))),
-                        app_id: Some("nexdesk".into()),
-                        ..Default::default()
-                    },
-                    |window, cx| cx.new(|cx| NexDeskApp::new(engine_path.clone(), window, cx)),
-                )
-                .expect("open NexDesk window");
+            let opening = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(window_bounds),
+                    titlebar: None,
+                    window_decorations: Some(WindowDecorations::Client),
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    window_min_size: Some(size(px(760.), px(480.))),
+                    app_id: Some("nexdesk".into()),
+                    ..Default::default()
+                },
+                move |window, cx| cx.new(|cx| NexDeskApp::new(engine_path, window, cx)),
+            );
 
-            cx.activate(true);
-
-            // `nexdesk --connect <name>` that started this manager.
-            if let Some(name) = connect.as_deref() {
-                let _ = manager.update(cx, |app, window, cx| {
-                    app.connect_to_profile(name, window, cx);
-                });
-            }
-
-            // Repaints running times and reachability once a second.
-            cx.spawn(async move |cx| loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(1))
-                    .await;
+            // The window opens asynchronously; everything below needs it.
+            cx.spawn(async move |cx| {
+                let manager = opening.await.expect("open NexDesk window");
                 cx.update(|cx| {
-                    let _ = manager.update(cx, |app, _window, cx| app.clock_tick(cx));
-                });
-            })
-            .detach();
+                    cx.activate(true);
 
-            // Brings this window to the front when the session window's "+" asks, or a question needs an answer.
-            #[cfg(unix)]
-            cx.spawn(async move |cx| loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(300))
-                    .await;
-                if crate::instance::take_raise() {
-                    cx.update(|cx| {
-                        cx.activate(true);
-                        for w in cx.windows() {
-                            let _ = w.update(cx, |_, window, _| window.activate_window());
-                        }
-                    });
-                }
-                // `nexdesk --connect <name>` run while this manager is open.
-                if let Some(name) = crate::instance::take_connect() {
-                    cx.update(|cx| {
+                    // `nexdesk --connect <name>` that started this manager.
+                    if let Some(name) = connect.as_deref() {
                         let _ = manager.update(cx, |app, window, cx| {
-                            app.connect_to_profile(&name, window, cx);
+                            app.connect_to_profile(name, window, cx);
                         });
-                    });
-                }
+                    }
+
+                    // Repaints running times and reachability once a second.
+                    cx.spawn(async move |cx| loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(1))
+                            .await;
+                        cx.update(|cx| {
+                            let _ = manager.update(cx, |app, _window, cx| app.clock_tick(cx));
+                        });
+                    })
+                    .detach();
+
+                    // Brings this window to the front when the session window's "+" asks, or a question needs an answer.
+                    #[cfg(unix)]
+                    cx.spawn(async move |cx| loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(300))
+                            .await;
+                        if crate::instance::take_raise() {
+                            cx.update(|cx| {
+                                cx.activate(true);
+                                for w in cx.windows() {
+                                    let _ = w.update(cx, |_, window, _| window.activate_window());
+                                }
+                            });
+                        }
+                        // `nexdesk --connect <name>` run while this manager is open.
+                        if let Some(name) = crate::instance::take_connect() {
+                            cx.update(|cx| {
+                                let _ = manager.update(cx, |app, window, cx| {
+                                    app.connect_to_profile(&name, window, cx);
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+                });
             })
             .detach();
         });

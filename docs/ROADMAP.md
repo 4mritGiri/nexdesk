@@ -24,17 +24,17 @@ Exit criteria: all unit tests green; manual test pass on Ubuntu X11 and Wayland 
 
 ## P2 – Management and resilience (3–4 weeks)
 Groups/quick connect (**done**: header ⚡, Ctrl+L)/tabs, auto-reconnect (**done**: 6 attempts, 2→30 s backoff, never after a rejected sign-in), SSH tunnel (**done**: per-connection jump host, keys/agent only), **VPN control** (**done**; NetworkManager profile picker in the connection editor, status "VPN connecting → Connected → RDP", wait-for-reachability, optional bring-down after the session; not urgent), performance profiles (text vs media, **done**: per-connection Picture setting), colour depth and FPS cap (**done**: per connection),
-SSH tunnel for RDP (also the post-quantum path for RDP, see `docs/SECURITY_DESIGN.md`), transfers manager with queue and collision dialog (**done**: collision dialog, open folder; queue priority left), clipboard history (**done**: last 5 texts, ⋯ menu), pre-connection baseline check (**done**), GUI e2e harness (**done**: `make e2e`, manager and session window against a local test RDP server, including Pull, pause/resume, the collision dialog, reconnect, uploads, text both ways and NLA sign-in; image clipboard and drag and drop left).
+SSH tunnel for RDP (also the post-quantum path for RDP, see `docs/SECURITY_DESIGN.md`), transfers manager with queue and collision dialog (**done**: collision dialog, open folder, queue priority for downloads), clipboard history (**done**: last 5 texts, ⋯ menu), Wake-on-LAN (**done**: saved MAC per connection, learned while online), pre-connection baseline check (**done**), GUI e2e harness (**done**: `make e2e`, manager and session window against a local test RDP server, including Pull, pause/resume, the collision dialog, reconnect, uploads, text both ways and NLA sign-in; image clipboard and drag and drop left).
 
 ## P3 – Heavy protocol work (6–10 weeks, parts depend on IronRDP)
 Drive redirection (RDPDR), multi-monitor, wgpu renderer / HiDPI, download resume, audio, session recording, PAM/polkit unlock.
 
 ## P4 – Enterprise (ongoing)
-Policy file, audit log, Kerberos/SSO, `.deb` + Flatpak, signed releases, smartcard / RD Gateway when upstream lands.
+Policy file (**done**: `/etc/nexdesk/policy.toml`, fails closed, enforced in the engines), audit log (**done**: hash-chained JSON lines, optional syslog; signing left), Kerberos/SSO, `.deb` + Flatpak, signed releases, smartcard / RD Gateway when upstream lands.
 
 ## P5 – NexDesk native remote control (months; a second product, see `docs/REMOTE.md`)
 Own host agent + protocol + rendezvous/relay server so Linux/macOS machines, machines behind NAT and Windows Home can be controlled by ID.
-* **P5a** direct IP, Linux X11 host agent, viewer engine, pinned-key handshake, accept prompt, clipboard, software codec. **Done so far (prototype, `docs/PEER.md`)**: agent + viewer over the hybrid handshake, X11 capture with tile diff + LZ4, mouse/keyboard/wheel via XTEST, consent/allow-list/view-only, pinning, end-to-end test on Xvfb. **Left**: clipboard, cursor shape, resize, reconnect, manager UI entry, encrypted identity store, XShm/video codec.
+* **P5a** direct IP, Linux X11 host agent, viewer engine, pinned-key handshake, accept prompt, clipboard, software codec. **Done so far (prototype, `docs/PEER.md`)**: agent + viewer over the hybrid handshake, X11 capture with tile diff + LZ4, mouse/keyboard/wheel via XTEST, consent/allow-list/view-only, pinning, end-to-end test on Xvfb. Since then also done (see `docs/PEER.md`): text clipboard, cursor shape, resize, reconnect, manager UI entry (Remote Control page), upload and chat. **Left**: encrypted identity store, XShm/video codec, image/file clipboard.
 * **P5b** Wayland host (built, see docs/PEER.md; needs real-desktop testing), Windows host, audio, files, chat, multi-monitor, recording, TCP tunnels, unattended service.
 * **P5c** rendezvous + relay, IDs, NAT hole punching, 2FA, self-hosting docs, shared address book. **Done so far (prototype, `docs/RELAY.md`)**: `nexdesk-network` relay, connect by 9 digit ID, end-to-end handshake through the relay, limits. Left: hole punching, relay auth, failover, Docker image, 2FA.
 * **P5d** Windows login screen/UAC service, privacy mode, hardware codecs, macOS host.
@@ -50,5 +50,5 @@ Virtual display driver injection, mounting remote folders in Nautilus, clipboard
 
 ## Risks
 * IronRDP features (RDPEGFX, RAIL, gateway, smartcard) are upstream dependencies; we vendor-patch only small hooks.
-* gpui tracks Zed `main`: pin the git revision before release.
+* gpui is pre-1.0 (0.3 from crates.io): a minor release can break the API. Upgrade `gpui` and `gpui_platform` together.
 * Wayland: global shortcut capture and file drops depend on compositor support; documented fallback is `--x11`.

@@ -357,7 +357,14 @@ impl Engine {
 
     fn handle(&mut self, msg: EngineMsg) {
         match msg {
-            EngineMsg::Caps(c) => self.caps = c,
+            EngineMsg::Caps(c) => {
+                self.caps = c;
+                if !self.cfg.files {
+                    // Whatever the server claims, never treat file transfer as negotiated.
+                    self.caps
+                        .remove(ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED);
+                }
+            }
             // Start-up handshake: the CLIPRDR layer needs one FormatList to finish initialising.
             EngineMsg::RequestFormatList => {
                 self.send(ClipboardMessage::SendInitiateCopy(Vec::new()))
@@ -392,6 +399,11 @@ impl Engine {
             EngineMsg::Transport(ev) => self.on_transport(ev),
             EngineMsg::LocalRequest { gen, target, reply } => {
                 self.on_local_request(gen, target, reply)
+            }
+            EngineMsg::OfferFiles(_) if !self.cfg.files => {
+                self.cfg
+                    .transfers
+                    .notify("File transfer is turned off by your administrator.");
             }
             EngineMsg::OfferFiles(paths) => {
                 let table = LocalTable::build(&paths);
@@ -507,11 +519,15 @@ impl Engine {
                                     String::from_utf8_lossy(&bytes).into_owned()
                                 };
                                 self.cfg.history.push(&s, false);
+                                audit_clip("local -> remote", "text", s.len());
                                 FormatDataResponse::new_data(convert::text_to_rdp(&s))
                             }
                             Ok(bytes) if format == ClipboardFormatId::CF_DIB => {
                                 match convert::png_to_dib(&bytes) {
-                                    Ok(d) => FormatDataResponse::new_data(d),
+                                    Ok(d) => {
+                                        audit_clip("local -> remote", "image", bytes.len());
+                                        FormatDataResponse::new_data(d)
+                                    }
                                     Err(e) => {
                                         tracing::warn!("image conversion failed: {e}");
                                         FormatDataResponse::new_error()
@@ -566,6 +582,7 @@ impl Engine {
     fn on_format_data_request(&mut self, format: ClipboardFormatId) {
         if format == ClipboardFormatId::CF_UNICODETEXT {
             if let Some(t) = &self.offered_text {
+                audit_clip("local -> remote", "text", t.len());
                 let data = convert::text_to_rdp(t);
                 self.send(ClipboardMessage::SendFormatData(
                     FormatDataResponse::new_data(data),
@@ -603,7 +620,8 @@ impl Engine {
         let table = req
             .data_id
             .and_then(|id| self.locks.get(&id).cloned())
-            .or_else(|| self.local_files.clone());
+            .or_else(|| self.local_files.clone())
+            .filter(|_| self.cfg.files);
         match table {
             Some(table) => {
                 let _ = self.file_server.send(FileJob {
@@ -621,6 +639,12 @@ impl Engine {
 
     /// "Pull": save the remote clipboard's files into `dir`, downloading them first if needed.
     fn save_to_dir(&mut self, dir: PathBuf) {
+        if !self.cfg.files {
+            self.cfg
+                .transfers
+                .notify("File transfer is turned off by your administrator.");
+            return;
+        }
         match &self.files {
             FilesState::Done(paths) => {
                 spawn_save(paths.clone(), dir, self.cfg.transfers.clone());
@@ -660,7 +684,9 @@ impl Engine {
                 .map(|n| n.value() == ClipboardFormatName::FILE_LIST.value())
                 .unwrap_or(false);
             if is_files {
-                r.file_list = Some(f.id());
+                if self.cfg.files {
+                    r.file_list = Some(f.id());
+                }
             } else if f.id() == ClipboardFormatId::CF_UNICODETEXT {
                 r.text = Some((f.id(), true));
             } else if (f.id() == ClipboardFormatId::CF_TEXT
@@ -745,6 +771,7 @@ impl Engine {
                     });
                     if let Some(t) = &text {
                         self.cfg.history.push(t, true);
+                        audit_clip("remote -> local", "text", t.len());
                     }
                     self.text = match text {
                         Some(t) => Slot::Ready(t.into_bytes()),
@@ -753,7 +780,10 @@ impl Engine {
                 }
                 PasteKind::Image => {
                     self.image = match (error, convert::dib_to_png(&data)) {
-                        (false, Ok(png)) => Slot::Ready(png),
+                        (false, Ok(png)) => {
+                            audit_clip("remote -> local", "image", png.len());
+                            Slot::Ready(png)
+                        }
                         (_, Err(e)) => {
                             tracing::warn!("cannot convert remote image: {e}");
                             Slot::Failed
@@ -972,6 +1002,19 @@ impl Engine {
     }
 }
 
+/// Audit a clipboard copy that crossed: direction, format and size only, never the content.
+fn audit_clip(direction: &str, format: &str, bytes: usize) {
+    nexdesk_core::audit::record(
+        "clipboard",
+        &[
+            ("direction", direction),
+            ("format", format),
+            ("bytes", &bytes.to_string()),
+            ("host", nexdesk_core::logs::context_host()),
+        ],
+    );
+}
+
 enum Resolve {
     Ready(Vec<u8>),
     Failed,
@@ -1004,12 +1047,14 @@ impl DownloadCtx {
 
     fn download(&self) -> Result<Vec<PathBuf>, String> {
         use ironrdp_cliprdr::pdu::ClipboardFileAttributes;
-        use std::io::Write;
 
         // Same directory the engine created (create() is idempotent); never cleaned up from here.
         let staging = StagingDir::create(&self.base, &self.id).map_err(|e| e.to_string())?;
         let mut entries: Vec<FileEntry> = Vec::new();
-        for (i, d) in self.files.iter().enumerate() {
+        // Folders are made first; files wait in the transfer queue, where the user can move
+        // one to the front ("Next") or skip it.
+        let mut queued: Vec<QueuedFile> = Vec::new();
+        for (index, d) in self.files.iter().enumerate() {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
             }
@@ -1021,7 +1066,7 @@ impl DownloadCtx {
                 .attributes
                 .map(|a| a.contains(ClipboardFileAttributes::DIRECTORY))
                 .unwrap_or(false);
-            let mut entry = FileEntry {
+            let entry = FileEntry {
                 rel_path: rel,
                 size: d.file_size.unwrap_or(0),
                 is_dir,
@@ -1037,10 +1082,70 @@ impl DownloadCtx {
                 entries.push(entry);
                 continue;
             }
-            let size = match d.file_size {
-                Some(s) => s,
-                None => {
-                    let resp = self.router.request(
+            let tid = self.transfers.enqueue(&d.name, entry.size);
+            queued.push(QueuedFile {
+                tid,
+                index,
+                entry,
+                path,
+            });
+        }
+        let ids: Vec<u64> = queued.iter().map(|q| q.tid).collect();
+        let fetched = self.fetch_queued(&mut queued, &ids, &mut entries);
+        if let Err(e) = &fetched {
+            let reason = if e == "cancelled" {
+                "cancelled"
+            } else {
+                "not downloaded: an earlier file failed"
+            };
+            self.transfers.abandon_queued(&ids, reason);
+        }
+        fetched?;
+        Ok(staging.top_level_paths(&entries))
+    }
+
+    /// Download the queued files in queue order. A file the user cancels is skipped and the
+    /// rest continue; cancelling the whole paste or a failed file stops everything.
+    fn fetch_queued(
+        &self,
+        queued: &mut Vec<QueuedFile>,
+        ids: &[u64],
+        entries: &mut Vec<FileEntry>,
+    ) -> Result<(), String> {
+        while let Some(tid) = self.transfers.next_queued(ids) {
+            let Some(at) = queued.iter().position(|q| q.tid == tid) else {
+                continue;
+            };
+            let mut file = queued.swap_remove(at);
+            match self.fetch_one(&mut file) {
+                Ok(true) => entries.push(file.entry),
+                Ok(false) => {} // skipped by the user
+                Err(e) => return Err(e),
+            }
+        }
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        Ok(())
+    }
+
+    /// Download one file into its staging path. `Ok(false)`: the user cancelled this file
+    /// (the partial file is deleted).
+    fn fetch_one(&self, file: &mut QueuedFile) -> Result<bool, String> {
+        use std::io::Write;
+
+        let (tid, i, path) = (file.tid, file.index, file.path.clone());
+        let d = self.files.get(i).ok_or("file list changed")?;
+        let fail = |e: String| {
+            self.transfers.finish(tid, Err(e.clone()));
+            e
+        };
+        let size = match d.file_size {
+            Some(s) => s,
+            None => {
+                let resp = self
+                    .router
+                    .request(
                         &self.sink,
                         FileContentsRequest {
                             stream_id: 0,
@@ -1051,70 +1156,79 @@ impl DownloadCtx {
                             data_id: self.lock,
                         },
                         CHUNK_TIMEOUT,
-                    )?;
-                    let arr: [u8; 8] = resp
-                        .get(..8)
-                        .and_then(|b| b.try_into().ok())
-                        .ok_or("bad size response")?;
-                    u64::from_le_bytes(arr)
-                }
-            };
-            entry.size = size;
-            let tid = self.transfers.start(&d.name, false, size);
-            let fail = |e: String| {
-                self.transfers.finish(tid, Err(e.clone()));
-                e
-            };
-            let mut out = std::fs::File::create(&path)
-                .map_err(|e| fail(format!("cannot create {path:?}: {e}")))?;
-            let mut pos = 0u64;
-            while pos < size {
-                // Paused from the panel: wait (the server keeps the files locked meanwhile).
-                while self.transfers.is_paused(tid)
-                    && !self.cancel.load(Ordering::Relaxed)
-                    && !self.transfers.is_cancelled(tid)
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
-                if self.cancel.load(Ordering::Relaxed) || self.transfers.is_cancelled(tid) {
-                    drop(out);
-                    let _ = std::fs::remove_file(&path); // no half-written file is left behind
-                    return Err(fail("cancelled".into()));
-                }
-                let want = (size - pos).min(CHUNK) as u32;
-                let data = self
-                    .router
-                    .request(
-                        &self.sink,
-                        FileContentsRequest {
-                            stream_id: 0,
-                            index: i as i32,
-                            flags: FileContentsFlags::RANGE,
-                            position: pos,
-                            requested_size: want,
-                            data_id: self.lock,
-                        },
-                        CHUNK_TIMEOUT,
                     )
                     .map_err(fail)?;
-                if data.is_empty() {
-                    return Err(fail(format!("unexpected end of data in {:?}", d.name)));
+                let arr: [u8; 8] = resp
+                    .get(..8)
+                    .and_then(|b| b.try_into().ok())
+                    .ok_or_else(|| fail("bad size response".into()))?;
+                let size = u64::from_le_bytes(arr);
+                self.transfers.set_total(tid, size);
+                size
+            }
+        };
+        file.entry.size = size;
+        let mut out = std::fs::File::create(&path)
+            .map_err(|e| fail(format!("cannot create {path:?}: {e}")))?;
+        let mut pos = 0u64;
+        while pos < size {
+            // Paused from the panel: wait (the server keeps the files locked meanwhile).
+            while self.transfers.is_paused(tid)
+                && !self.cancel.load(Ordering::Relaxed)
+                && !self.transfers.is_cancelled(tid)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            let skipped = self.transfers.is_cancelled(tid);
+            if skipped || self.cancel.load(Ordering::Relaxed) {
+                drop(out);
+                let _ = std::fs::remove_file(&path); // no half-written file is left behind
+                if skipped {
+                    return Ok(false);
                 }
-                let take = data.len().min(want as usize);
-                out.write_all(&data[..take])
-                    .map_err(|e| fail(format!("write failed: {e}")))?;
-                pos += take as u64;
-                self.transfers.progress(tid, pos);
+                return Err(fail("cancelled".into()));
             }
-            // Keep the remote file's time, so "Keep newer" can compare it with a local copy.
-            if let Some(t) = d.last_write_time.and_then(from_filetime) {
-                let _ = out.set_modified(t);
+            let want = (size - pos).min(CHUNK) as u32;
+            let data = self
+                .router
+                .request(
+                    &self.sink,
+                    FileContentsRequest {
+                        stream_id: 0,
+                        index: i as i32,
+                        flags: FileContentsFlags::RANGE,
+                        position: pos,
+                        requested_size: want,
+                        data_id: self.lock,
+                    },
+                    CHUNK_TIMEOUT,
+                )
+                .map_err(fail)?;
+            if data.is_empty() {
+                return Err(fail(format!("unexpected end of data in {:?}", d.name)));
             }
-            self.transfers.finish(tid, Ok(()));
-            entries.push(entry);
+            let take = data.len().min(want as usize);
+            out.write_all(&data[..take])
+                .map_err(|e| fail(format!("write failed: {e}")))?;
+            pos += take as u64;
+            self.transfers.progress(tid, pos);
         }
-        Ok(staging.top_level_paths(&entries))
+        // Keep the remote file's time, so "Keep newer" can compare it with a local copy.
+        if let Some(t) = d.last_write_time.and_then(from_filetime) {
+            let _ = out.set_modified(t);
+        }
+        self.transfers.finish(tid, Ok(()));
+        Ok(true)
     }
+}
+
+/// A remote file waiting in the transfer queue.
+struct QueuedFile {
+    tid: u64,
+    /// Index in the remote file list (used in every request for it).
+    index: usize,
+    entry: FileEntry,
+    path: PathBuf,
 }
 
 /// Windows FILETIME (100 ns since 1601) to a system time.

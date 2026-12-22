@@ -18,20 +18,21 @@ expect-color 100 200 f2f2f2 30000
 expect-log clipboard ready 10000
 key F9
 expect-log range big.bin 10000
-# the panel opened by itself for the new download
+# the panel opened by itself for the new download; every file is listed at once: big.bin
+# downloading on top, report.txt queued under it (with Next / Cancel)
 wait 800
 shot 01-downloading
-# Pause: no more chunks are asked for
-click 1120 710
+# Pause (top row): no more chunks are asked for
+click 1120 626
 wait 500
 mark
 expect-no-log range big.bin 1500
 shot 02-paused
 # Resume
-click 1120 710
+click 1120 626
 expect-log range big.bin 3000
-# Pull into ~/Downloads
-click 1196 619
+# Pull into ~/Downloads (the panel is two rows tall)
+click 1196 535
 expect-log range report.txt 30000
 wait 1500
 shot 03-already-exists

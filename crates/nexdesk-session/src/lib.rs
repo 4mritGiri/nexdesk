@@ -70,17 +70,35 @@ pub enum SessionError {
     Hook(String),
 }
 
-/// Run a profile hook with context in the environment (never the password).
+/// Run a profile hook with context in the environment (never the password), unless the
+/// administrator policy forbids commands.
 fn run_hook(label: &str, cmd: &str, p: &Profile) -> Result<(), String> {
-    let r = nexdesk_core::hooks::run(
-        cmd,
-        &[
-            ("NEXDESK_HOST", p.host.trim()),
-            ("NEXDESK_PROFILE", p.name.trim()),
-            ("NEXDESK_USER", p.user.trim()),
-        ],
-        nexdesk_core::hooks::DEFAULT_TIMEOUT,
-    );
+    run_hook_with(&nexdesk_core::policy::Policy::load(), label, cmd, p)
+}
+
+fn run_hook_with(
+    policy: &nexdesk_core::policy::Policy,
+    label: &str,
+    cmd: &str,
+    p: &Profile,
+) -> Result<(), String> {
+    let r = if policy.commands() {
+        nexdesk_core::hooks::run(
+            cmd,
+            &[
+                ("NEXDESK_HOST", p.host.trim()),
+                ("NEXDESK_PROFILE", p.name.trim()),
+                ("NEXDESK_USER", p.user.trim()),
+            ],
+            nexdesk_core::hooks::DEFAULT_TIMEOUT,
+        )
+    } else {
+        Err(
+            "commands are turned off by your administrator's policy; remove it from the \
+             connection settings"
+                .to_string(),
+        )
+    };
     match &r {
         Ok(()) => nexdesk_core::logs::connection(
             nexdesk_core::logs::Level::Info,
@@ -516,6 +534,28 @@ impl SessionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn policy_can_forbid_connection_commands() {
+        // Same log directory as the other test, so neither writes to the real logs.
+        let logs = std::env::temp_dir().join(format!("nexdesk-sess-{}", std::process::id()));
+        std::fs::create_dir_all(&logs).unwrap();
+        std::env::set_var("XDG_DATA_HOME", &logs);
+        let dir = std::env::temp_dir().join(format!("nexdesk-hook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("ran");
+        let cmd = format!("touch {}", marker.display());
+        let p = Profile::default();
+        let deny = nexdesk_core::policy::Policy::parse("[session]\ncommands = false\n");
+        let err = run_hook_with(&deny, "Before-connect", &cmd, &p).unwrap_err();
+        assert!(err.contains("administrator"), "{err}");
+        assert!(!marker.exists(), "the command must not run");
+        let allow = nexdesk_core::policy::Policy::default();
+        run_hook_with(&allow, "Before-connect", &cmd, &p).unwrap();
+        assert!(marker.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn state_transition_is_typed() {

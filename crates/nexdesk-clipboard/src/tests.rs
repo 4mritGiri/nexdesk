@@ -53,6 +53,7 @@ struct Rig {
     events: EventSink,
     root: std::path::PathBuf,
     share: Arc<std::sync::atomic::AtomicBool>,
+    transfers: crate::Transfers,
 }
 
 fn tmp(tag: &str) -> std::path::PathBuf {
@@ -63,6 +64,18 @@ fn tmp(tag: &str) -> std::path::PathBuf {
 }
 
 fn rig(tag: &str) -> Rig {
+    rig_with(tag, true)
+}
+
+/// `files`: file transfer allowed (`Config::files`).
+fn rig_with(tag: &str, files: bool) -> Rig {
+    // Activity and audit entries written by the engine go to a scratch directory, not the
+    // user's real logs (set once, before the first engine starts).
+    static DATA: std::sync::Once = std::sync::Once::new();
+    DATA.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("nexdesk-clip-data-{}", std::process::id()));
+        std::env::set_var("XDG_DATA_HOME", dir);
+    });
     let root = tmp(tag);
     let calls = Calls::default();
     let msgs: Arc<Mutex<Vec<ClipboardMessage>>> = Arc::default();
@@ -74,9 +87,11 @@ fn rig(tag: &str) -> Rig {
     let cfg = Config {
         staging_root: root.join("stage"),
         prefetch_limit: 1024 * 1024,
+        files,
         ..Config::default()
     };
     let share = cfg.share_local.clone();
+    let transfers = cfg.transfers.clone();
     let backend = build_backend(cfg, sink, move |events| {
         *slot.lock().unwrap() = Some(events);
         Some(Box::new(Mock(c2)))
@@ -89,6 +104,7 @@ fn rig(tag: &str) -> Rig {
         events,
         root,
         share,
+        transfers,
     }
 }
 
@@ -594,4 +610,57 @@ fn initial_empty_format_list_encodes_with_the_real_cliprdr_channel() {
     );
     let mut ch: Cliprdr<Client> = Cliprdr::new(Box::new(backend));
     assert!(ch.initiate_copy(&[]).is_ok());
+}
+
+#[test]
+fn file_transfer_off_refuses_files_but_keeps_text() {
+    let mut r = rig_with("nofiles", false);
+    assert!(!r
+        .backend
+        .client_capabilities()
+        .contains(ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED));
+    // A server that negotiates file transfer anyway is not believed.
+    r.backend.on_process_negotiated_capabilities(
+        ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED,
+    );
+    // remote -> local: the file list is ignored, the text is still offered
+    r.backend.on_remote_copy(&[
+        file_list_format(),
+        ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT),
+    ]);
+    let (targets, _) = r.wait_own();
+    assert!(targets.iter().any(|t| t == "UTF8_STRING"), "{targets:?}");
+    assert!(!targets.iter().any(|t| t == "text/uri-list"), "{targets:?}");
+    // local -> remote: dropped files are not offered
+    std::fs::write(r.root.join("secret.txt"), b"hi").unwrap();
+    r.backend
+        .handle
+        .tx
+        .send(crate::engine::EngineMsg::OfferFiles(vec![r
+            .root
+            .join("secret.txt")]))
+        .unwrap();
+    let notice = wait("refusal notice", || r.transfers.take_notice());
+    assert!(notice.contains("administrator"), "{notice}");
+    // and a file read from the server is answered with an error
+    r.backend.on_file_contents_request(FileContentsRequest {
+        stream_id: 9,
+        index: 0,
+        flags: FileContentsFlags::RANGE,
+        position: 0,
+        requested_size: 2,
+        data_id: None,
+    });
+    r.take_msg("error response", |m| match m {
+        ClipboardMessage::SendFileContentsResponse(d) if d.stream_id() == 9 => {
+            d.is_error().then_some(())
+        }
+        _ => None,
+    });
+    assert!(!r
+        .msgs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|m| matches!(m, ClipboardMessage::SendInitiateFileCopy(_))));
 }

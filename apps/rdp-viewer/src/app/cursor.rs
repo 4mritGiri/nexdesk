@@ -14,13 +14,13 @@ impl App {
     /// Pointer cursor over buttons, resize cursors on edges, otherwise the server's cursor.
     pub(super) fn update_cursor(&mut self) {
         let want = match (self.bar_hit(), self.resize_edge()) {
-            (_, Some(dir)) => Some(resize_cursor(dir)),
-            _ if self.toolbar.is_dragging() => Some(CursorIcon::Grabbing),
+            (_, Some(dir)) if !self.tab_dragging() => Some(resize_cursor(dir)),
+            _ if self.toolbar.is_dragging() || self.tab_dragging() => Some(CursorIcon::Grabbing),
             // the empty part of the floating bar is its drag handle
             (BarHit::Bar, None) if !self.docked() => Some(CursorIcon::Grab),
             (BarHit::Bar, None) => Some(CursorIcon::Default),
             (BarHit::None, None) => None,
-            (_, None) => Some(CursorIcon::Pointer), // every button is clickable
+            _ => Some(CursorIcon::Pointer), // every button is clickable
         };
         let Some(w) = self.window.clone() else { return };
         match want {

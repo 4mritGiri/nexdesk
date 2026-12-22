@@ -50,5 +50,5 @@ Virtual display driver injection, mounting remote folders in Nautilus, clipboard
 
 ## Risks
 * IronRDP features (RDPEGFX, RAIL, gateway, smartcard) are upstream dependencies; we vendor-patch only small hooks.
-* gpui tracks Zed `main`: pin the git revision before release.
+* gpui is pre-1.0 (0.3 from crates.io): a minor release can break the API. Upgrade `gpui` and `gpui_platform` together.
 * Wayland: global shortcut capture and file drops depend on compositor support; documented fallback is `--x11`.

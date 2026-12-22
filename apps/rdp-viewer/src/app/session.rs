@@ -175,6 +175,18 @@ pub(super) struct Parked {
     pub(super) title: String,
 }
 
+impl Parked {
+    /// An empty slot to swap a window's only session into.
+    pub(super) fn placeholder() -> Self {
+        Self {
+            session: Session::placeholder(),
+            paused: false,
+            actual: false,
+            title: String::new(),
+        }
+    }
+}
+
 fn tab_state(failed: bool, paused: bool, has_frame: bool) -> TabState {
     if failed {
         TabState::Failed

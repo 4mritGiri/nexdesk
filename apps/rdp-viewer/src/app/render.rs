@@ -100,6 +100,8 @@ impl App {
         let view = self.view();
         let header = self.header_h();
 
+        let drag_hint = self.tab_drag_hint();
+
         let t_start = Instant::now();
         let (Some(window), Some(surface)) = (self.window.as_ref(), self.surface.as_mut()) else {
             return;
@@ -174,6 +176,9 @@ impl App {
             }
             if show_bar {
                 self.toolbar.draw(&mut c, u, hover);
+            }
+            if let Some(hint) = drag_hint {
+                draw_drag_hint(&mut c, hint, self.cursor, u);
             }
             if let Some(t) = &self.toast {
                 t.draw(&mut c, u, toast_top);
@@ -254,6 +259,18 @@ fn draw_status(c: &mut Canvas, stage: &str, u: i32) {
             ui::DIM,
         );
     }
+}
+
+/// Label at the pointer while a tab is dragged out of the bar. Kept inside the window: the
+/// pointer may be far outside it.
+fn draw_drag_hint(c: &mut Canvas, hint: &str, cursor: (f64, f64), u: i32) {
+    let px = 12.5 * u as f32;
+    let (w, h) = (ui::width_px(hint, px, false) + 24 * u, 30 * u);
+    let x = (cursor.0 as i32 + 14 * u).clamp(4 * u, (c.w as i32 - w - 4 * u).max(4 * u));
+    let y = (cursor.1 as i32 + 14 * u).clamp(4 * u, (c.h as i32 - h - 4 * u).max(4 * u));
+    c.rrect(x - u, y - u, w + 2 * u, h + 2 * u, 9 * u, ui::ACCENT);
+    c.rrect(x, y, w, h, 8 * u, ui::BG);
+    c.text_px(x + 12 * u, y + h / 2, hint, px, ui::FG, false);
 }
 
 /// Slim scroll indicators for the 1:1 view.

@@ -1,7 +1,8 @@
 //! The viewer window: draws the remote framebuffer with softbuffer and translates window
 //! events into RDP fast-path input.
 //!
-//! One window holds several sessions as tabs. The visible session lives in [`App::session`],
+//! One window ([`App`]) holds several sessions as tabs; [`Windows`] owns every window of the
+//! process and moves tabs between them. The visible session lives in [`App::session`],
 //! so the drawing and input code reads it directly; the others wait in [`App::parked`] and are
 //! swapped in on a tab change.
 //!
@@ -20,7 +21,8 @@
 //! | `files`      | file transfer: send, pull, drops and the transfer panel             |
 //! | `dialogs`    | modal dialogs and toasts                                            |
 //! | `render`     | painting a frame and the frame-rate limit                           |
-//! | `events`     | the winit [`ApplicationHandler`] and the timers between events      |
+//! | `events`     | this window's events and the timers between them                    |
+//! | `windows`    | the winit [`ApplicationHandler`]: all windows, moving tabs between them |
 //!
 //! [`ApplicationHandler`]: winit::application::ApplicationHandler
 
@@ -36,6 +38,9 @@ mod render;
 mod session;
 mod tabs;
 mod toolbar;
+mod windows;
+
+pub use windows::Windows;
 
 use std::{
     path::PathBuf,
@@ -47,7 +52,10 @@ use std::{
 };
 
 use ironrdp_client::rdp::RdpOutputEvent;
-use winit::{event_loop::EventLoopProxy, window::Window};
+use winit::{
+    event_loop::EventLoopProxy,
+    window::{Window, WindowId},
+};
 
 use crate::{
     chrome::PanelHit,
@@ -83,11 +91,12 @@ pub enum UserEvent {
     Reconnect(u64),
     /// Session `id` could not start outside the protocol engine (e.g. its SSH tunnel failed).
     SessionError(u64, String),
-    /// Files dragged over or dropped on the window (Wayland; X11 drops come as window events).
-    Drop(crate::wldnd::DropEvent),
+    /// Files dragged over or dropped on a window (Wayland; X11 drops come as window events).
+    Drop(WindowId, crate::wldnd::DropEvent),
 }
 
-/// How the window is set up.
+/// How the windows are set up.
+#[derive(Clone)]
 pub struct Options {
     /// Use the system title bar instead of NexDesk's own header bar.
     pub native_frame: bool,
@@ -112,8 +121,10 @@ pub struct App {
     capture_keys: bool,
     focused: bool,
     grab: KeyboardGrab,
-    /// Set when the session ended abnormally; `main` turns this into an error exit.
-    pub failure: Option<String>,
+    /// Set when a session ended abnormally; `main` turns this into an error exit.
+    failure: Option<String>,
+    /// The window is done: [`Windows`] removes it.
+    closed: bool,
 
     // ---- pointer
     /// Pointer position in physical window pixels.
@@ -150,7 +161,12 @@ pub struct App {
     parked: Vec<Parked>,
     /// Tab order (includes the visible session).
     order: Vec<u64>,
-    next_id: u64,
+    /// A tab pressed in the strip, maybe on its way out of the window.
+    tab_drag: Option<input::TabDrag>,
+    /// A tab to move to another window; [`Windows`] picks it up after the event.
+    tab_move: Option<windows::TabMove>,
+    /// The other open windows, in the order of the menu's "Move to" rows.
+    other_windows: Vec<WindowId>,
     /// The connection to start once the window exists.
     first: Option<Spec>,
     /// True while a background tab's event is being handled (no window side effects then).
@@ -187,6 +203,7 @@ impl App {
             focused: false,
             grab: KeyboardGrab::new(),
             failure: None,
+            closed: false,
             cursor: (0.0, 0.0),
             cursor_in: false,
             cursor_overridden: false,
@@ -206,7 +223,9 @@ impl App {
             session: Session::placeholder(),
             parked: Vec::new(),
             order: Vec::new(),
-            next_id: 1,
+            tab_drag: None,
+            tab_move: None,
+            other_windows: Vec::new(),
             first: Some(first),
             bg: false,
             return_to: None,
