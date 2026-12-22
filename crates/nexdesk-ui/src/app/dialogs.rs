@@ -737,18 +737,31 @@ pub(super) fn editor_dialog(
                             )),
                     )
                     .child(
-                        form_row().child(form_icon_field(
-                            "ed-ssh",
-                            "terminal",
-                            ok(),
-                            "SSH jump host",
-                            Some("(optional)"),
-                            "Reach the computer through an SSH server: [user@]host[:port]. \
-                             Uses your SSH keys or agent; run ssh to that host once in a \
-                             terminal first so its key is known.",
-                            "terminal",
-                            ed.ssh.clone(),
-                        )),
+                        form_row()
+                            .child(form_icon_field(
+                                "ed-ssh",
+                                "terminal",
+                                ok(),
+                                "SSH jump host",
+                                Some("(optional)"),
+                                "Reach the computer through an SSH server: [user@]host[:port]. \
+                                 Uses your SSH keys or agent; run ssh to that host once in a \
+                                 terminal first so its key is known.",
+                                "terminal",
+                                ed.ssh.clone(),
+                            ))
+                            .child(form_icon_field(
+                                "ed-mac",
+                                "power",
+                                warn(),
+                                "MAC address",
+                                Some("(Wake-on-LAN)"),
+                                "Network card address used to wake this computer. Filled in \
+                                 automatically while it is online on this network; needed \
+                                 because the address is forgotten soon after it switches off.",
+                                "power",
+                                ed.mac.clone(),
+                            )),
                     )
                     .child(
                         form_row()
@@ -852,6 +865,23 @@ pub(super) fn editor_dialog(
                         .child("XChaCha20 Protected"),
                 ),
         )
+        .when(!ed.policy.is_empty(), |d| {
+            d.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .bg(warn().opacity(0.12))
+                    .border_1()
+                    .border_color(warn().opacity(0.35))
+                    .text_xs()
+                    .text_color(warn())
+                    .child(format!(
+                        "Set by your administrator for every connection: {}.",
+                        ed.policy.join(", ")
+                    )),
+            )
+        })
         .when_some(ed.error.clone(), |d, err| d.child(form_error(err)));
 
     modal_overlay(form_modal_titled(

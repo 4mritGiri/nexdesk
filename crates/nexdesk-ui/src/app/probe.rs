@@ -10,7 +10,8 @@ const REPROBE_AFTER: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_IN_FLIGHT: usize = 24;
 
-type ProbeResult = (String, Option<u32>, Option<String>);
+/// Host, connect time in ms, resolved address, and the MAC address when one was asked for.
+type ProbeResult = (String, Option<u32>, Option<String>, Option<[u8; 6]>);
 
 /// Results of the most recent probe per host, plus the probes still running.
 pub struct HostProbes {
@@ -77,7 +78,10 @@ impl HostProbes {
 impl NexDeskApp {
     /// Collect finished probes and start due ones; true while a probe is still running.
     pub(super) fn poll_probes(&mut self) -> bool {
-        while let Ok((host, ms, ip)) = self.probes.rx.try_recv() {
+        while let Ok((host, ms, ip, mac)) = self.probes.rx.try_recv() {
+            if let Some(mac) = mac {
+                self.learn_mac(&host, mac);
+            }
             self.probes.in_flight.remove(&host);
             self.probes.latency.insert(host.clone(), ms);
             match ip {
@@ -115,6 +119,12 @@ impl NexDeskApp {
             }
             let tx = self.probes.tx.clone();
             let target = host.clone();
+            // Only read the ARP cache for computers whose MAC address is not saved yet.
+            let want_mac = self
+                .state
+                .profiles
+                .iter()
+                .any(|p| p.host.trim() == host && p.mac.is_empty());
             let spawned = std::thread::Builder::new()
                 .name("host-probe".into())
                 .spawn(move || {
@@ -122,7 +132,11 @@ impl NexDeskApp {
                     let ms = probe
                         .latency
                         .map(|d| d.as_millis().min(u128::from(u32::MAX)) as u32);
-                    let _ = tx.send((target, ms, probe.ip.map(|ip| ip.to_string())));
+                    let mac = match (want_mac, ms, probe.ip) {
+                        (true, Some(_), Some(ip)) => nexdesk_core::discover::neighbour_mac(ip),
+                        _ => None,
+                    };
+                    let _ = tx.send((target, ms, probe.ip.map(|ip| ip.to_string()), mac));
                 });
             if spawned.is_ok() {
                 self.probes.in_flight.insert(host);
@@ -133,11 +147,40 @@ impl NexDeskApp {
 
     /// Wake-on-LAN for the saved connection `host`; the result goes to the status bar.
     pub fn wake_host(&mut self, host: &str, cx: &mut Context<Self>) {
-        self.state.status = match nexdesk_core::discover::wake_on_lan(host) {
+        let mac = self.saved_mac(host).to_string();
+        self.state.status = match nexdesk_core::discover::wake_on_lan(host, &mac) {
             Ok(msg) => msg,
             Err(e) => e,
         };
         cx.notify();
+    }
+
+    /// Saved Wake-on-LAN address of the connection to `host` (empty when none is saved).
+    pub(crate) fn saved_mac(&self, host: &str) -> &str {
+        self.state
+            .profiles
+            .iter()
+            .find(|p| p.host.trim() == host.trim() && !p.mac.is_empty())
+            .map_or("", |p| p.mac.as_str())
+    }
+
+    /// Save `mac` into every connection to `host` that has no MAC address yet, so the
+    /// computer can still be woken after the ARP cache forgets it.
+    fn learn_mac(&mut self, host: &str, mac: [u8; 6]) {
+        let Some(store) = self.state.store.as_ref() else {
+            return;
+        };
+        let text = nexdesk_core::discover::format_mac(mac);
+        for p in self.state.profiles.iter_mut() {
+            if p.host.trim() != host || !p.mac.is_empty() {
+                continue;
+            }
+            p.mac = text.clone();
+            if let Err(e) = store.save(p) {
+                self.state.status =
+                    format!("Could not save the MAC address of \"{}\": {e}", p.name);
+            }
+        }
     }
 
     /// Re-measure `host` and report it in the status bar.
@@ -350,7 +393,7 @@ impl NexDeskApp {
         } else {
             let sent = offline
                 .iter()
-                .filter(|h| nexdesk_core::discover::wake_on_lan(h).is_ok())
+                .filter(|h| nexdesk_core::discover::wake_on_lan(h, self.saved_mac(h)).is_ok())
                 .count();
             self.state.status = format!(
                 "Wake-on-LAN sent to {sent} of {} offline endpoint(s). Others have no known MAC address.",

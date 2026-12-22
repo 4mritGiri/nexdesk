@@ -201,7 +201,7 @@ pub fn devices_view(
             bulk_action("dev-bulk-wake", "Wake-on-LAN", "power", false, cx.listener(move |this, _e, _w, cx| {
                 let sent = hosts
                     .iter()
-                    .filter(|h| nexdesk_core::discover::wake_on_lan(h).is_ok())
+                    .filter(|h| nexdesk_core::discover::wake_on_lan(h, this.saved_mac(h)).is_ok())
                     .count();
                 this.state.status = format!(
                     "Wake-on-LAN sent to {sent} of {} endpoint(s). Others have no known MAC address.",

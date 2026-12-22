@@ -237,6 +237,12 @@ impl App {
                     });
                 }
             }
+            RowAction::Next => {
+                if transfers.prioritize(id) {
+                    self.show_toast("Downloads next");
+                }
+                self.redraw();
+            }
         }
     }
 
@@ -303,10 +309,12 @@ impl App {
             self.show_toast(msg);
         }
         let list = transfers.snapshot();
-        if let Some(newest) = list.first() {
+        // The snapshot lists running and queued rows first, so look for the highest id.
+        if let Some(newest) = list.iter().max_by_key(|t| t.id) {
             if newest.id > self.session.live.seen_transfer {
                 self.session.live.seen_transfer = newest.id;
-                if newest.state == TransferState::Running && !self.files_open {
+                let active = matches!(newest.state, TransferState::Running | TransferState::Queued);
+                if active && !self.files_open {
                     self.files_open = true;
                     self.redraw();
                 }
@@ -314,7 +322,7 @@ impl App {
         }
         let running: Vec<u64> = list
             .iter()
-            .filter(|t| t.state == TransferState::Running)
+            .filter(|t| matches!(t.state, TransferState::Running | TransferState::Queued))
             .map(|t| t.id)
             .collect();
         let mut next = None;
@@ -341,9 +349,11 @@ impl App {
     }
 }
 
-/// Overall progress (0 to 1) of the running transfers, or `None` when none runs.
+/// Overall progress (0 to 1) of the running and queued transfers, or `None` when none runs.
 pub(super) fn running_progress(list: &[Transfer]) -> Option<f64> {
-    let running = list.iter().filter(|t| t.state == TransferState::Running);
+    let running = list
+        .iter()
+        .filter(|t| matches!(t.state, TransferState::Running | TransferState::Queued));
     let (count, done, total) = running.fold((0usize, 0u64, 0u64), |(n, d, t), x| {
         (n + 1, d + x.done.min(x.total), t + x.total)
     });

@@ -610,6 +610,8 @@ pub enum RowAction {
     Cancel,
     /// Pause or resume (toggles).
     Pause,
+    /// Download this queued file next.
+    Next,
 }
 
 /// The row button at (px, py): (transfer id, action).
@@ -626,7 +628,8 @@ pub fn panel_row_action_at(
         return None;
     }
     list.iter().enumerate().find_map(|(i, t)| {
-        if t.state != TransferState::Running {
+        let queued = t.state == TransferState::Queued;
+        if t.state != TransferState::Running && !queued {
             return None;
         }
         let ry = l.y + i as i32 * (ROW_H + ROW_GAP) * u - scroll;
@@ -642,7 +645,14 @@ pub fn panel_row_action_at(
         if hit(cancel_in_row(l.w, u)) {
             Some((t.id, RowAction::Cancel))
         } else if !t.upload && hit(pause_in_row(l.w, u)) {
-            Some((t.id, RowAction::Pause))
+            Some((
+                t.id,
+                if queued {
+                    RowAction::Next
+                } else {
+                    RowAction::Pause
+                },
+            ))
         } else {
             None
         }
@@ -679,7 +689,7 @@ fn draw_row(c: &mut Canvas, t: &Transfer, x: i32, y: i32, w: i32, u: i32) {
     let bar_col = match t.state {
         TransferState::Failed(_) => DANGER,
         TransferState::Done => OK,
-        TransferState::Running => ACCENT_HI,
+        TransferState::Running | TransferState::Queued => ACCENT_HI,
     };
     c.rrect(px0, py, pw, 5 * u, 3 * u, mix(RAISED, BAR, 0.5));
     let fill = (pw as i64 * i64::from(pct) / 100) as i32;
@@ -691,13 +701,16 @@ fn draw_row(c: &mut Canvas, t: &Transfer, x: i32, y: i32, w: i32, u: i32) {
             format!("Paused · {}", size(t.done))
         }
         TransferState::Running => format!("{} of {}", size(t.done), size(t.total)),
+        TransferState::Queued if t.total == 0 => "Queued".to_string(),
+        TransferState::Queued => format!("Queued · {}", size(t.total)),
         TransferState::Done => format!("{} · Completed", size(t.total)),
         TransferState::Failed(e) => format!("Failed: {e}"),
     };
     let ly = y + 60 * u;
     let pct_s = format!("{pct}%");
     let pw_s = width_px(&pct_s, 11.0 * uf, true);
-    let running = t.state == TransferState::Running;
+    // Queued rows have the same two buttons as a running download: Next and Cancel.
+    let running = matches!(t.state, TransferState::Running | TransferState::Queued);
     let room = match (running, t.upload) {
         (true, false) => 160 * u,
         (true, true) => 100 * u,
@@ -719,7 +732,11 @@ fn draw_row(c: &mut Canvas, t: &Transfer, x: i32, y: i32, w: i32, u: i32) {
         );
         if !t.upload {
             let (px_, py_, pw_, ph_) = pause_in_row(w, u);
-            let label = if t.paused { "Resume" } else { "Pause" };
+            let label = match (&t.state, t.paused) {
+                (TransferState::Queued, _) => "Next",
+                (_, true) => "Resume",
+                (_, false) => "Pause",
+            };
             c.rrect(
                 x + px_,
                 y + py_,
@@ -851,6 +868,18 @@ mod tests {
         assert_eq!(
             panel_row_action_at(&g, &rows, 0, pause_at(0).0, pause_at(0).1, 1),
             None
+        );
+        // a queued download: Next where Pause would be, and Cancel to skip it
+        let mut queued = rows.clone();
+        queued[1].state = TransferState::Queued;
+        queued[1].paused = false;
+        assert_eq!(
+            panel_row_action_at(&g, &queued, 0, pause_at(1).0, pause_at(1).1, 1),
+            Some((9, RowAction::Next))
+        );
+        assert_eq!(
+            panel_row_action_at(&g, &queued, 0, at(1).0, at(1).1, 1),
+            Some((9, RowAction::Cancel))
         );
         assert_eq!(size(18_841), "18.4 KB");
         assert_eq!(size(117_440_512), "112.0 MB");

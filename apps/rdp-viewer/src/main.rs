@@ -21,7 +21,7 @@ use anyhow::{bail, Context, Result};
 use nexdesk_core::rdpfile::RdpFile;
 use winit::event_loop::EventLoop;
 
-use crate::app::{App, UserEvent};
+use crate::app::{UserEvent, Windows};
 
 const HELP: &str = "\
 nexdesk - Rust RDP client
@@ -60,11 +60,16 @@ OPTIONS:
   --x11 / --wayland      force the window system (default: automatic)
   -h, --help             show this help
 
+Administration:
+  --verify-audit [FILE]  check the audit log's hash chain (default: the user's audit.jsonl)
+  --show-policy          print the administrator policy in force (/etc/nexdesk/policy.toml)
+
 The password is read from $NEXDESK_PASSWORD or prompted (never passed as an argument).
 In full screen, move the mouse to the top edge to show the connection bar (pin, minimise, restore, close).
 Hotkeys: Ctrl+Alt+End = Ctrl+Alt+Del on the remote; Ctrl+Alt+Break = toggle full screen;
          Ctrl+Alt+PageDown / PageUp = next / previous session tab.
-Several connections share one window as tabs (use --new-window to open a separate one). Logs: NEXDESK_LOG=debug
+Several connections share one window as tabs (use --new-window to open a separate one).
+Drag a tab out of the bar to give it its own window; drop it on another window's tabs to move it there. Logs: NEXDESK_LOG=debug
 ";
 
 struct Args {
@@ -265,10 +270,48 @@ fn main() -> Result<()> {
     // Pre-connection security check: no window, findings on stdout (used by the manager).
     {
         let mut a = std::env::args().skip(1);
-        if a.next().as_deref() == Some("--check") {
-            let target = a.next().context("--check needs host[:port]")?;
-            check::print(&target);
-            return Ok(());
+        match a.next().as_deref() {
+            Some("--check") => {
+                let target = a.next().context("--check needs host[:port]")?;
+                check::print(&target);
+                return Ok(());
+            }
+            Some("--verify-audit") => {
+                let path = match a.next() {
+                    Some(p) => PathBuf::from(p),
+                    None => nexdesk_core::audit::default_path().context("no home directory")?,
+                };
+                if !path.exists() {
+                    println!("{}: no audit records yet", path.display());
+                    return Ok(());
+                }
+                match nexdesk_core::audit::verify(&path) {
+                    Ok(n) => println!("{}: {n} records, chain intact", path.display()),
+                    Err(e) => {
+                        println!("{}: BROKEN: {e}", path.display());
+                        std::process::exit(1);
+                    }
+                }
+                return Ok(());
+            }
+            Some("--show-policy") => {
+                let policy = nexdesk_core::policy::Policy::load();
+                match policy.source() {
+                    Some(p) => println!("Policy file: {}", p.display()),
+                    None => println!(
+                        "No policy file ({}): nothing is restricted.",
+                        nexdesk_core::policy::system_path().display()
+                    ),
+                }
+                for r in policy.restrictions() {
+                    println!("  {r}");
+                }
+                for p in policy.problems() {
+                    println!("  problem: {p}");
+                }
+                return Ok(());
+            }
+            _ => {}
         }
     }
     let Some(args) = parse_args()? else {
@@ -398,7 +441,7 @@ fn main() -> Result<()> {
     #[cfg(not(unix))]
     let _ = listener;
 
-    let mut app = App::new(
+    let mut app = Windows::new(
         app::Options {
             native_frame: args.native_frame,
             proxy,

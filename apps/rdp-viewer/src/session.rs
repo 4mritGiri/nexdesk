@@ -9,6 +9,7 @@ use ironrdp_client::config::{ClipboardType, ConfigBuilder, Destination};
 use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpOutputEvent, Traffic};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use nexdesk_clipboard::ClipboardHandle;
+use nexdesk_core::policy::Policy;
 use tokio::sync::mpsc::UnboundedSender;
 use winit::event_loop::EventLoopProxy;
 
@@ -72,9 +73,90 @@ fn platform() -> MajorPlatformType {
     }
 }
 
+/// How strict a certificate policy is (higher is stricter).
+fn tls_rank(p: tls::Policy) -> u8 {
+    match p {
+        tls::Policy::Insecure => 0,
+        tls::Policy::AcceptNew => 1,
+        tls::Policy::Ask => 2,
+        tls::Policy::Strict => 3,
+    }
+}
+
+/// `spec` with the administrator policy applied, and what the policy changed. A policy only
+/// ever makes a session stricter; applying it twice changes nothing more.
+pub fn apply_policy(spec: &Spec, policy: &Policy) -> (Spec, Vec<&'static str>) {
+    use nexdesk_core::{profiles::Audio, settings::TlsMode};
+
+    let mut s = spec.clone();
+    let mut changed = Vec::new();
+    if s.clipboard && !policy.clipboard() {
+        s.clipboard = false;
+        changed.push("clipboard off");
+    }
+    if !s.zero_trust && policy.zero_trust() {
+        s.zero_trust = true;
+        changed.push("zero trust");
+    }
+    if !s.require_nla && policy.require_nla() {
+        s.require_nla = true;
+        changed.push("NLA required");
+    }
+    if s.audio != Audio::Off && !policy.sound() {
+        s.audio = Audio::Off;
+        changed.push("sound off");
+    }
+    if let Some(min) = policy.tls_min() {
+        let floor = match min {
+            TlsMode::AcceptNew => tls::Policy::AcceptNew,
+            TlsMode::Ask => tls::Policy::Ask,
+            TlsMode::Strict => tls::Policy::Strict,
+        };
+        if tls_rank(s.tls) < tls_rank(floor) {
+            s.tls = floor;
+            changed.push("certificate check raised");
+        }
+    }
+    (s, changed)
+}
+
+/// Apply the system policy to `spec`, noting in the diagnostic and audit logs what it changed
+/// and any problem with the policy file.
+pub fn enforce_policy(spec: &Spec) -> Spec {
+    let policy = Policy::load();
+    for problem in policy.problems() {
+        nexdesk_core::logs::alarm(
+            nexdesk_core::logs::Level::Warn,
+            "Administrator policy",
+            &spec.host,
+            problem,
+        );
+    }
+    let (enforced, changed) = apply_policy(spec, &policy);
+    if !changed.is_empty() {
+        let list = changed.join(", ");
+        eprintln!("{}: administrator policy: {list}", spec.host);
+        nexdesk_core::audit::record(
+            "policy",
+            &[
+                ("host", spec.host.as_str()),
+                ("connection", spec.profile.as_str()),
+                ("changed", list.as_str()),
+            ],
+        );
+    }
+    enforced
+}
+
 pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<Started> {
     use ironrdp_pdu::rdp::client_info::PerformanceFlags as P;
     use nexdesk_core::profiles::{Optimize, Speed};
+
+    // Callers apply the policy already (so the window shows the real settings); applying it
+    // here again means no path can start a session without it.
+    let policy = Policy::load();
+    let (spec, _) = apply_policy(spec, &policy);
+    let spec = &spec;
 
     let mut builder = ConfigBuilder::new()
         .with_destination(Destination::new(spec.host.clone())?)
@@ -246,6 +328,7 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
             }),
             nexdesk_clipboard::Config {
                 share_local: clip_active.clone(),
+                files: policy.file_transfer(),
                 ..Default::default()
             },
         );
@@ -331,4 +414,69 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
         rtt,
         current,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexdesk_core::profiles::{Audio, Optimize, Speed};
+
+    fn spec() -> Spec {
+        Spec {
+            host: "pc.lan".into(),
+            user: "ann".into(),
+            domain: None,
+            password: String::new(),
+            width: 1280,
+            height: 720,
+            dynamic_resize: false,
+            fullscreen: false,
+            capture_keys: true,
+            clipboard: true,
+            drop_paste: true,
+            tls: tls::Policy::Insecure,
+            speed: Speed::Balanced,
+            forget_host: false,
+            require_nla: false,
+            zero_trust: false,
+            color_depth: 0,
+            max_fps: 0,
+            optimize: Optimize::Auto,
+            audio: Audio::Here,
+            ssh_tunnel: String::new(),
+            vpn: String::new(),
+            vpn_down_after: false,
+            scale_percent: 0,
+            profile: "PC".into(),
+        }
+    }
+
+    #[test]
+    fn no_policy_changes_nothing() {
+        let (s, changed) = apply_policy(&spec(), &Policy::default());
+        assert!(changed.is_empty());
+        assert!(s.clipboard && !s.zero_trust && s.tls == tls::Policy::Insecure);
+    }
+
+    #[test]
+    fn policy_only_makes_a_session_stricter() {
+        let policy = Policy::parse(
+            "[session]\nclipboard = false\nrequire_nla = true\nsound = false\ntls = \"ask\"\n",
+        );
+        let (s, changed) = apply_policy(&spec(), &policy);
+        assert!(!s.clipboard && s.require_nla && s.audio == Audio::Off);
+        assert_eq!(s.tls, tls::Policy::Ask, "insecure is raised to the minimum");
+        assert_eq!(changed.len(), 4);
+        // already stricter than the policy: kept
+        let strict = Spec {
+            tls: tls::Policy::Strict,
+            ..spec()
+        };
+        assert_eq!(apply_policy(&strict, &policy).0.tls, tls::Policy::Strict);
+        // applying twice changes nothing more
+        assert!(apply_policy(&s, &policy).1.is_empty());
+        let zt = Policy::parse("[session]\nzero_trust = true\n");
+        let (s, _) = apply_policy(&spec(), &zt);
+        assert!(s.zero_trust && s.require_nla && !s.clipboard);
+    }
 }

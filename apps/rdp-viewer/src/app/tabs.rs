@@ -1,10 +1,15 @@
 //! Session tabs: opening, switching and closing them, and running code for a background tab.
 
-use std::sync::{atomic::Ordering, mpsc::Sender};
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::Sender,
+    },
+    time::Duration,
+};
 
 use ironrdp_client::rdp::RdpInputEvent;
 use nexdesk_core::logs::Level;
-use winit::event_loop::ActiveEventLoop;
 
 use crate::{ipc::Spec, ui::TabInfo};
 
@@ -13,6 +18,13 @@ use super::{
     session::{Parked, Session},
     App,
 };
+
+/// Tab ids are unique in the process, not per window: a tab keeps its id when it moves to
+/// another window, and the engine's events find it by that id.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Pause before a moved tab's desktop follows its new window's size.
+const MOVED_RESIZE_DELAY: Duration = Duration::from_millis(500);
 
 impl App {
     /// Exchange the visible session with a parked one.
@@ -126,17 +138,23 @@ impl App {
         spec: &Spec,
         end: Option<Sender<Result<(), String>>>,
     ) -> Result<u64, String> {
-        let id = self.next_id;
-        let spec = &self.desktop_for_window(spec);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let spec = &crate::session::enforce_policy(&self.desktop_for_window(spec));
         let started =
             crate::session::start(id, spec, self.proxy.clone()).map_err(|e| format!("{e:#}"))?;
-        self.next_id += 1;
-        let mut parked = Parked {
+        let parked = Parked {
             session: Session::started(id, spec, started, end),
             paused: false,
             actual: false,
             title: spec.profile.clone(),
         };
+        self.show_new_tab(parked);
+        Ok(id)
+    }
+
+    /// Append `parked` as the last tab and show it.
+    fn show_new_tab(&mut self, mut parked: Parked) {
+        let id = parked.session.id;
         if self.order.is_empty() {
             self.swap_with(&mut parked); // `parked` now holds the placeholder; dropped
         } else {
@@ -153,7 +171,60 @@ impl App {
         self.update_window_title();
         self.sync_tabs();
         self.redraw();
-        Ok(id)
+    }
+
+    /// Whether tab `id` can leave this window now (not while "Close all sessions?" is open:
+    /// that dialog belongs to the visible tab).
+    pub(super) fn can_detach(&self, id: u64) -> bool {
+        self.has_session(id) && self.close_all_rx.is_none()
+    }
+
+    /// Take tab `id` out of this window with its connection running. Taking the last tab
+    /// closes the window.
+    pub(super) fn detach(&mut self, id: u64) -> Option<Parked> {
+        if !self.can_detach(id) {
+            return None;
+        }
+        self.release_all_keys();
+        if self.order.len() == 1 {
+            let mut parked = Parked::placeholder();
+            self.swap_with(&mut parked);
+            self.order.clear();
+            self.toolbar.tabs.clear();
+            self.closed = true;
+            return Some(parked);
+        }
+        let pos = self.order.iter().position(|x| *x == id)?;
+        self.order.remove(pos);
+        if id == self.session.id {
+            let next = self.order.get(pos).or_else(|| self.order.last()).copied()?;
+            self.swap_in(next);
+        }
+        let i = self.parked.iter().position(|p| p.session.id == id)?;
+        let parked = self.parked.swap_remove(i);
+        self.show_visible_tab();
+        Some(parked)
+    }
+
+    /// Show a tab taken out of another window with [`App::detach`].
+    pub(super) fn attach(&mut self, parked: Parked) {
+        self.show_new_tab(parked);
+        if self.session.dynamic_resize {
+            if let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
+                self.queue_desktop_resize(size, MOVED_RESIZE_DELAY);
+            }
+        }
+    }
+
+    /// What tab `id` was started with.
+    pub(super) fn spec_of(&self, id: u64) -> Option<&Spec> {
+        if self.session.id == id {
+            return self.session.spec.as_deref();
+        }
+        self.parked
+            .iter()
+            .find(|p| p.session.id == id)
+            .and_then(|p| p.session.spec.as_deref())
     }
 
     /// `spec` with a remote desktop exactly the size of the window's picture area (in screen
@@ -186,7 +257,7 @@ impl App {
 
     /// Close the visible session. Goes to `prefer` if given and still open, else a neighbour.
     /// When it was the last one the window closes.
-    pub(super) fn close_current(&mut self, el: &ActiveEventLoop, prefer: Option<u64>) {
+    pub(super) fn close_current(&mut self, prefer: Option<u64>) {
         let id = self.session.id;
         self.remember_geometry();
         nexdesk_core::live::remove(&self.session.log_profile);
@@ -207,7 +278,7 @@ impl App {
         let Some(next) = next else {
             self.session.id = 0;
             self.toolbar.tabs.clear();
-            el.exit();
+            self.closed = true;
             return;
         };
         if let Some(i) = self.parked.iter().position(|p| p.session.id == next) {
@@ -218,7 +289,7 @@ impl App {
     }
 
     /// Close any tab (visible or not) by id.
-    pub(super) fn close_tab(&mut self, el: &ActiveEventLoop, id: u64) {
+    pub(super) fn close_tab(&mut self, id: u64) {
         if !self.has_session(id) {
             return;
         }
@@ -228,28 +299,28 @@ impl App {
             self.swap_in(id);
         }
         self.log_connection(Level::Info, "Disconnected", "closed by user");
-        self.close_current(el, back);
+        self.close_current(back);
     }
 
     /// Close every session and the window.
-    pub(super) fn close_all(&mut self, el: &ActiveEventLoop) {
+    pub(super) fn close_all(&mut self) {
         while !self.order.is_empty() {
             let id = self.session.id;
             self.log_connection(Level::Info, "Disconnected", "closed by user");
-            // The last one calls el.exit(); the others hop to a neighbour first.
-            self.close_current(el, None);
+            // The last one closes the window; the others hop to a neighbour first.
+            self.close_current(None);
             if self.session.id == id {
                 break;
             }
         }
-        el.exit();
+        self.closed = true;
     }
 
     /// The red dot / window close: ends the window, asking first when several sessions are
     /// open.
-    pub(super) fn request_close_window(&mut self, el: &ActiveEventLoop) {
+    pub(super) fn request_close_window(&mut self) {
         if self.order.len() <= 1 {
-            self.close_all(el);
+            self.close_all();
             return;
         }
         if self.close_all_rx.is_some() {
@@ -262,24 +333,19 @@ impl App {
     }
 
     /// Run `f` for session `id`, which may be a background tab.
-    pub(super) fn with_session(
-        &mut self,
-        el: &ActiveEventLoop,
-        id: u64,
-        f: impl FnOnce(&mut Self, &ActiveEventLoop),
-    ) {
+    pub(super) fn with_session(&mut self, id: u64, f: impl FnOnce(&mut Self)) {
         if !self.has_session(id) {
             return; // late event of a tab that is already closed
         }
         if id == self.session.id {
-            f(self, el);
+            f(self);
             return;
         }
         let prev = self.session.id;
         self.swap_in(id);
         self.bg = true;
         self.return_to = Some(prev);
-        f(self, el);
+        f(self);
         self.bg = false;
         self.return_to = None;
         if self.session.id != prev && self.has_session(prev) {

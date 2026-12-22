@@ -307,6 +307,8 @@ pub struct Editor {
     audio: nexdesk_core::profiles::Audio,
     /// SSH jump host `[user@]host[:port]`.
     ssh: Entity<TextInput>,
+    /// Network card address for Wake-on-LAN.
+    mac: Entity<TextInput>,
     /// NetworkManager VPN (UUID) brought up first; empty = none.
     vpn: String,
     vpn_down_after: bool,
@@ -324,6 +326,8 @@ pub struct Editor {
     vault_unlocked: bool,
     /// Explains the "save password" switch for the current password store.
     store_hint: &'static str,
+    /// What the administrator policy switches off (shown only; enforced by the session).
+    policy: Vec<&'static str>,
     error: Option<String>,
 }
 

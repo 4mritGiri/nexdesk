@@ -65,6 +65,7 @@ impl NexDeskApp {
         let width = make_input(cx, "1920", &p.width.to_string());
         let height = make_input(cx, "1080", &p.height.to_string());
         let ssh = make_input(cx, "e.g. admin@bastion.example.com:22", &p.ssh_tunnel);
+        let mac = make_input(cx, "learned automatically, e.g. AA:BB:CC:DD:EE:FF", &p.mac);
         let group = original.as_ref().and_then(|n| {
             self.books
                 .books
@@ -79,7 +80,7 @@ impl NexDeskApp {
         };
         let first = name.read(cx).focus_handle.clone();
         for input in [
-            &name, &host, &user, &domain, &pre_cmd, &post_cmd, &width, &height, &ssh,
+            &name, &host, &user, &domain, &pre_cmd, &post_cmd, &width, &height, &ssh, &mac,
         ] {
             cx.subscribe(input, |this, _, _: &TextInputEvent, cx| {
                 if this.editor.is_some() {
@@ -119,6 +120,7 @@ impl NexDeskApp {
             optimize: p.optimize,
             audio: p.audio,
             ssh,
+            mac,
             vpn: p.vpn.clone(),
             vpn_down_after: p.vpn_down_after,
             vpns: nexdesk_core::vpn::list(),
@@ -128,6 +130,7 @@ impl NexDeskApp {
             save_password,
             vault_unlocked,
             store_hint: self.pw_editor_hint(),
+            policy: nexdesk_core::policy::Policy::load().restrictions(),
             error: None,
         });
         window.focus(&first, cx);
@@ -382,6 +385,7 @@ impl NexDeskApp {
             ssh_tunnel: ed.ssh.read(cx).value().trim().to_string(),
             vpn: ed.vpn.clone(),
             vpn_down_after: ed.vpn_down_after && !ed.vpn.is_empty(),
+            mac: ed.mac.read(cx).value().trim().to_string(),
             // Not edited in the dialog: keep the star of the connection being edited.
             favorite: ed.original.as_ref().is_some_and(|n| {
                 self.state

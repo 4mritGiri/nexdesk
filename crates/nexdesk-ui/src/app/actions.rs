@@ -103,11 +103,12 @@ impl NexDeskApp {
         } else {
             let sent = hosts
                 .iter()
-                .filter(|h| nexdesk_core::discover::wake_on_lan(h).is_ok())
+                .filter(|h| nexdesk_core::discover::wake_on_lan(h, self.saved_mac(h)).is_ok())
                 .count();
             self.state.status = format!(
                 "Wake-on-LAN sent to {sent} of {} computer(s). The others have no known MAC address \
-                 (it is learned while they are online on this network).",
+                 (it is learned while they are online on this network, or can be entered in the \
+                 connection's Advanced settings).",
                 hosts.len()
             );
         }
