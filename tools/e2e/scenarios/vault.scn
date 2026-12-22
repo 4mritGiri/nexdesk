@@ -11,8 +11,8 @@ type correct horse 42
 click 550 464
 type correct horse 42
 click 712 523
-expect-change 30000
-wait 1000
+# deriving the key takes seconds in a debug build: wait for "I have saved the key"
+expect-color 640 490 3b82f6 30000
 settle
 shot 01-recovery-key
 click 690 499
