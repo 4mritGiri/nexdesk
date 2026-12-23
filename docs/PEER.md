@@ -56,7 +56,7 @@ Speed: the agent uses XDamage, so a screen that does not change costs almost not
 * Idle peers are dropped after 45 s (viewer pings every 10 s).
 
 ## Design notes
-* Capture: X11 `GetImage` of the root window every ~33 ms, diffed in 64x64 tiles, changed tiles merged per row, LZ4-compressed. Simple and correct; XShm/XDamage and a real video codec (VP9/H.264) are the next performance steps.
+* Capture: the root window (or the chosen monitor) is read through MIT-SHM into a shared memory segment, only when XDamage reports a change (at least once a second without one), diffed in 64x64 tiles, changed tiles merged per row, LZ4-compressed. When the X server cannot attach the segment (it runs on another machine, or has no MIT-SHM) the agent says so on stderr and reads with `GetImage` over the socket instead. The segment is marked for removal as soon as both sides are attached, so nothing is left behind if the agent crashes. A real video codec (VP9/H.264) is the next performance step.
 * Input: XTEST (`FakeInput`). Wheel = X buttons 4-7.
 * Wire format: `Msg` in `src/wire.rs` (hello, tile, cursor, clip, bye, mouse move/button/wheel, key, ping/pong).
 

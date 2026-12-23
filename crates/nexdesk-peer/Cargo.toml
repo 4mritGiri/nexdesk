@@ -34,7 +34,8 @@ arboard = { version = "3", default-features = false, features = ["image-data", "
 # Screen sharing backends exist for Linux only so far (see src/platform). The viewer builds everywhere.
 [target.'cfg(target_os = "linux")'.dependencies]
 nexdesk-clipboard = { path = "../nexdesk-clipboard" }
-x11rb = { version = "0.13", features = ["xtest", "xfixes", "randr", "damage"] }
+x11rb = { version = "0.13", features = ["xtest", "xfixes", "randr", "damage", "shm"] }
+libc = "0.2"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "remote_desktop", "screencast"], optional = true }
 pipewire = { version = "0.9", optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }

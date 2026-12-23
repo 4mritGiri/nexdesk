@@ -120,7 +120,7 @@ Architecture and rules: `docs/REMOTE.md`. RDP stays the way to reach Windows Pro
 | Feature | Feasibility | NexDesk | Notes |
 |---|---|---|---|
 | Control a Windows PC | Easy | **Done (via RDP)** | |
-| Control Linux X11 host | Hard | **Done (prototype)** | `nexdesk-agent` + `nexdesk-peer-view`, direct IP, tested on Xvfb; XShm and a video codec still to do (`docs/PEER.md`) |
+| Control Linux X11 host | Hard | **Done (prototype)** | `nexdesk-agent` + `nexdesk-peer-view`, direct IP, tested on Xvfb; screen read through MIT-SHM (about 2x faster than GetImage at 1080p); a video codec still to do (`docs/PEER.md`) |
 | Control Linux Wayland host | Hard | **Built, needs testing on GNOME/KDE** | xdg-desktop-portal ScreenCast + RemoteDesktop + PipeWire (`crates/nexdesk-peer/src/platform/linux/wayland.rs`); the desktop asks the person which screen to share; no unattended use |
 | Control macOS host | Hard | **Planned P5d** | ScreenCaptureKit, CGEvent, permission dialogs |
 | Connect by ID, no port forwarding | Infra | **Done (prototype, relay only)** | `nexdesk-relay`, `docs/RELAY.md`; hole punching, relay auth and failover still to do |

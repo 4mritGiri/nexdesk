@@ -1,4 +1,5 @@
-//! X11 backend: the screen is read with GetImage (XDamage and XFixes when present), input is injected with XTEST.
+//! X11 backend: the screen is read through MIT-SHM (GetImage when the X server is not local), with
+//! XDamage and XFixes when present; input is injected with XTEST.
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -7,6 +8,7 @@ use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, Window};
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
+use super::xshm::ShmImage;
 use crate::frame::{dirty_rects, extract};
 use crate::wire::{pack_pixels, Msg, Rect, MAX_MONITORS};
 use crate::PeerError;
@@ -132,6 +134,8 @@ pub struct XCapture {
     cursor_serial: u32,
     damage: Option<u32>,
     last_grab: Instant,
+    /// Shared memory for the grab; `None` reads through the socket with GetImage.
+    shm: Option<ShmImage>,
 }
 
 /// Monitors from RandR; the whole screen when RandR is missing or lists nothing usable.
@@ -209,6 +213,13 @@ impl XCapture {
                 .ok()?;
             Some(id)
         })();
+        let shm = match ShmImage::new(&conn, m.w as usize * m.h as usize * 4) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("fast screen capture (MIT-SHM) unavailable, using GetImage: {e}");
+                None
+            }
+        };
         Ok(Self {
             conn,
             root,
@@ -224,10 +235,21 @@ impl XCapture {
             cursor_serial: 0,
             damage,
             last_grab: Instant::now(),
+            shm,
         })
     }
 
     pub(super) fn grab(&self) -> Result<Vec<u8>, PeerError> {
+        match &self.shm {
+            Some(s) => s
+                .get(&self.conn, self.root, (self.ox, self.oy, self.w, self.h))
+                .map_err(cap),
+            None => self.grab_socket(),
+        }
+    }
+
+    /// The same picture as `grab`, sent over the X connection.
+    fn grab_socket(&self) -> Result<Vec<u8>, PeerError> {
         let r = self
             .conn
             .get_image(
@@ -354,5 +376,42 @@ impl XCapture {
             .collect();
         self.prev = cur;
         Ok(msgs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run under xvfb-run; skipped without DISPLAY.
+    #[test]
+    fn shared_memory_grab_matches_get_image() {
+        if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("no DISPLAY, skipping");
+            return;
+        }
+        let c = XCapture::new(0).expect("capture");
+        assert!(c.shm.is_some(), "a local X server supports MIT-SHM");
+        // paint a pattern on the root window, so the comparison is not of two blank screens
+        let (w, h) = (c.w.min(64), c.h.min(64));
+        let px: Vec<u8> = (0..w as usize * h as usize)
+            .flat_map(|i| [i as u8, (i / 7) as u8, (i / 13) as u8, 0])
+            .collect();
+        let gc = c.conn.generate_id().expect("id");
+        c.conn
+            .create_gc(gc, c.root, &Default::default())
+            .expect("gc")
+            .check()
+            .expect("gc");
+        c.conn
+            .put_image(ImageFormat::Z_PIXMAP, c.root, gc, w, h, 0, 0, 0, 24, &px)
+            .expect("put")
+            .check()
+            .expect("put");
+        let a = c.grab().expect("shm grab");
+        assert!(a.iter().any(|&v| v != 0), "the pattern is on screen");
+        let b = c.grab_socket().expect("GetImage grab");
+        assert_eq!(a.len(), c.w as usize * c.h as usize * 4);
+        assert!(a == b, "both paths read the same pixels");
     }
 }

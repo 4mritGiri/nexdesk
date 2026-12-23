@@ -12,6 +12,7 @@ pub mod wayland;
 #[cfg(feature = "wayland")]
 mod wl_capture;
 mod x11;
+mod xshm;
 
 #[cfg(feature = "wayland")]
 use wl_capture::WlCapture;

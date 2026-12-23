@@ -5132,6 +5132,7 @@ dependencies = [
  "ashpd 0.13.13",
  "fontdue",
  "image",
+ "libc",
  "lz4_flex",
  "nexdesk-clipboard",
  "nexdesk-core",
