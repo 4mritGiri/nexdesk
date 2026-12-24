@@ -73,6 +73,9 @@ fn probe_trust_and_consent_without_a_terminal() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    // the scam shield says first that this viewer is a stranger on the direct port
+    let risk = lines.next().unwrap().unwrap();
+    assert_eq!(risk, "RISK 0 direct");
     let req = lines.next().unwrap().unwrap();
     assert!(req.starts_with("REQUEST SHA256:"), "{req}");
     writeln!(stdin, "no").unwrap();

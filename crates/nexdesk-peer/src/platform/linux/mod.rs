@@ -92,6 +92,18 @@ impl Capture {
         }
     }
 
+    /// Black out windows whose titles match (X11). On Wayland the person chose what to share in the
+    /// desktop's own dialog, and other windows' titles cannot be read, so nothing is hidden there.
+    pub fn set_shield(&mut self, shield: Option<crate::shield::Shield>) {
+        match self {
+            Capture::X(c) => c.set_shield(shield),
+            #[cfg(feature = "wayland")]
+            Capture::W(_) => {
+                let _ = shield;
+            }
+        }
+    }
+
     pub fn region(&self) -> (i16, i16, u16, u16) {
         match self {
             Capture::X(c) => (c.ox, c.oy, c.w, c.h),

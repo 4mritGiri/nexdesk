@@ -126,8 +126,17 @@ pub enum AgentEvent {
     Id(String),
     /// Relay registration status text, for display only.
     Relay(String),
+    /// Comes right before `Request`: how often this viewer was allowed before, and whether it came
+    /// through the relay (from anywhere on the internet).
+    Risk(u32, bool),
     /// A viewer asks to connect; answer with `Agent::answer`.
     Request(String),
+    /// A session with this viewer started.
+    Session(String),
+    /// The session ended (for any reason).
+    SessionEnd,
+    /// `Agent::end_session` ended the session with this viewer (`true`: and blocked it).
+    Ended(String, bool),
     /// The connected viewer wants to send files: (file count, bytes, first name). Answer with `answer_files`.
     Files(u32, u64, String),
     /// A chat line from the viewer.
@@ -189,6 +198,21 @@ impl Agent {
                     Some(("REQUEST", f)) if valid_fingerprint(f.trim()) => {
                         AgentEvent::Request(f.trim().into())
                     }
+                    Some(("RISK", r)) => {
+                        let mut p = r.split_whitespace();
+                        match (p.next().and_then(|n| n.parse().ok()), p.next()) {
+                            (Some(n), Some(o @ ("relay" | "direct"))) => {
+                                AgentEvent::Risk(n, o == "relay")
+                            }
+                            _ => continue,
+                        }
+                    }
+                    Some(("SESSION", f)) if valid_fingerprint(f.trim()) => {
+                        AgentEvent::Session(f.trim().into())
+                    }
+                    Some((kind @ ("ENDED" | "BLOCKED"), f)) if valid_fingerprint(f.trim()) => {
+                        AgentEvent::Ended(f.trim().into(), kind == "BLOCKED")
+                    }
                     Some(("WARN", t)) => {
                         AgentEvent::Warn(t.chars().filter(|c| !c.is_control()).take(300).collect())
                     }
@@ -217,6 +241,7 @@ impl Agent {
                             _ => continue,
                         }
                     }
+                    _ if line == "SESSION-END" => AgentEvent::SessionEnd,
                     _ => continue,
                 };
                 if tx.send(ev).is_err() {
@@ -239,6 +264,12 @@ impl Agent {
 
     pub fn answer_files(&mut self, yes: bool) {
         let _ = writeln!(self.stdin, "files {}", if yes { "yes" } else { "no" });
+        let _ = self.stdin.flush();
+    }
+
+    /// End the running session; with `block`, that viewer is refused from now on.
+    pub fn end_session(&mut self, block: bool) {
+        let _ = writeln!(self.stdin, "{}", if block { "block" } else { "end" });
         let _ = self.stdin.flush();
     }
 

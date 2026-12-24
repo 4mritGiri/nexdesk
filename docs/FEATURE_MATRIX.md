@@ -157,6 +157,7 @@ Architecture and rules: `docs/REMOTE.md`. RDP stays the way to reach Windows Pro
 | Post-quantum protection for RDP sessions | Medium | **Planned P2** | SSH tunnel with hybrid KEX (OpenSSH 9+/10) or WireGuard PSK; RDP/TLS itself is chosen by the server |
 | Quantum key distribution (QKD) | n/a | **Out of scope** | needs dedicated optical hardware |
 | Consent by default, per-session permissions (default-deny) | Easy | **Planned P5a** | |
+| Scam shield (warnings at consent, hide banking/password windows, Stop and block) | Medium | **Done (P5a prototype, X11)** | consent question says whether the viewer is new and whether it came through the relay, plus a scam warning; Allow waits 5 s for a stranger; windows titled like banking, payment or password apps are painted over before the picture leaves (X11, by title); a red bar while controlled with End session / Stop and block; blocked viewers are refused for good (`docs/PEER.md`). Alerting a trusted contact still to do |
 | FIDO2/WebAuthn + TOTP + device certificates (mTLS) | Medium | **Planned P5c** | |
 | Signed admin policy enforced in the agent | Medium | **Planned P4/P5c** | |
 | Tamper-evident (hash-chained, signed) audit log + SIEM export | Medium | **Partly done**: hash-chained, syslog export (see Audit log above); signing and OTLP planned P4 | deleting the whole file or its newest lines cannot be detected locally: use syslog forwarding for that |

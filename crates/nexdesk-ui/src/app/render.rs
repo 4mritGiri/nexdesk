@@ -408,22 +408,43 @@ impl Render for NexDeskApp {
             ));
         }
         if let Some(fp) = self.agent_request.clone() {
-            main = main.child(remote_dialog(
-                "Allow remote control?",
+            let (times, relay) = self.agent_risk.unwrap_or((0, false));
+            // the agent can read other windows' titles on X11 only
+            let wayland = std::env::var("XDG_SESSION_TYPE")
+                .map(|v| v.eq_ignore_ascii_case("wayland"))
+                .unwrap_or(false);
+            main = main.child(crate::screens::remote::consent_dialog(
+                nexdesk_peer::shield::consent_warnings(times, relay),
                 vec![
                     "A computer wants to see this screen".to_string() + if self.share_view_only { " (view only)." } else { " and control it." },
                     "Its fingerprint:".into(),
                     fp,
-                    "Only allow it if you expect this connection and the fingerprint matches what the other person tells you.".into(),
+                    if wayland {
+                        "Only allow it if you expect this connection and the fingerprint matches what the other person tells you.".into()
+                    } else {
+                        "Only allow it if you expect this connection and the fingerprint matches what the other person tells you. Windows that look like banking, payment or password apps are hidden from it.".into()
+                    },
                 ],
-                "Allow",
-                "Deny",
+                self.allow_wait(),
                 cx.listener(|this, _e, _w, cx| {
                     this.answer_request(true);
                     cx.notify();
                 }),
                 cx.listener(|this, _e, _w, cx| {
                     this.answer_request(false);
+                    cx.notify();
+                }),
+            ));
+        }
+        if let Some(fp) = self.agent_session.clone() {
+            main = main.child(crate::screens::remote::controlled_banner(
+                &fp,
+                cx.listener(|this, _e, _w, cx| {
+                    this.end_agent_session(false);
+                    cx.notify();
+                }),
+                cx.listener(|this, _e, _w, cx| {
+                    this.end_agent_session(true);
                     cx.notify();
                 }),
             ));

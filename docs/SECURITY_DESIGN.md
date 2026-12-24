@@ -35,6 +35,7 @@ Also P1: refuse legacy RDP security and require TLS/NLA.
 
 ## Enterprise-grade controls (P5/P6)
 * **Consent by default**: incoming connections need an explicit accept unless an admin policy enables unattended access for named identities.
+* **Social engineering (scam shield)**: the strongest attack on remote support is talking a person into pressing Allow. The agent says whether the viewer is new or came through the relay, warns in plain words, delays Allow for strangers, hides banking/password windows (X11, by title, best effort) and offers Stop and block at any time; a blocked identity is refused before any allow-list check. **Peer prototype today**: all of that, see `docs/PEER.md` § Scam shield.
 * **Strong authentication**: TOTP, FIDO2/WebAuthn security keys, device certificates (mTLS) issued by the organisation; no shared "permanent password" as the only factor.
 * **Least privilege per session**: view-only, clipboard, files, audio, tunnels, recording are separate permissions, each default-deny, set by policy file/server.
 * **Tamper-evident audit log**: hash-chained entries, signed, shipped to a SIEM (syslog/OTLP); logs never contain passwords, clipboard text or file contents (already true locally). **RDP client today**: hash-chained local JSON lines plus optional syslog (`nexdesk-core::audit`); not signed yet, and truncating the newest lines is only detectable through the syslog copy.

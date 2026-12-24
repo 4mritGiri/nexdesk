@@ -6,32 +6,40 @@ use std::sync::{Arc, Mutex};
 
 use std::sync::atomic::AtomicBool;
 
-use crate::host::{handle_stream, run_shared, Log, Policy};
+use crate::host::{handle_stream_via, run_shared, Log, Origin, Policy};
+use crate::shield::{consent_warnings, Shield, Viewers};
 use crate::store;
 
 const HELP: &str = "nexdesk-agent - share this screen (X11) with an authenticated viewer
 
-USAGE: nexdesk-agent [--listen ADDR:PORT] [--allow SHA256:...]... [--view-only] [--no-clipboard] [--no-prompt] [--stdio-control] [--relay HOST:PORT [--id N]]
+USAGE: nexdesk-agent [--listen ADDR:PORT] [--allow SHA256:...]... [--view-only] [--no-clipboard] [--no-shield] [--shield-word W]... [--no-prompt] [--stdio-control] [--relay HOST:PORT [--id N]]
 
   --listen ADDR:PORT  where to listen (default 127.0.0.1:21118; use 0.0.0.0:21118 for the LAN)
   --allow FINGERPRINT accept this viewer without asking (repeatable)
   --view-only         the viewer sees the screen but cannot type or click
   --no-clipboard      do not share the text clipboard
+  --no-shield         do not hide banking, payment and password windows from viewers (X11)
+  --shield-word W     also hide windows whose title contains W (repeatable)
   --reconnect-grace S a viewer approved in the last S seconds may reconnect without a new question
                       (default 60; 0 = always ask). Its identity is still verified by the handshake.
   --stdio-control     ask for consent through stdin/stdout (used by the NexDesk manager):
-                      prints 'REQUEST <fingerprint>', waits for a line 'yes' or 'no'
+                      prints 'RISK <times allowed before> <direct|relay>' and 'REQUEST <fingerprint>',
+                      waits for a line 'yes' or 'no'; 'SESSION <fingerprint>' and 'SESSION-END' frame
+                      a session; the line 'end' ends it, 'block' ends it and refuses that viewer for good
+                      (answered with 'ENDED <fingerprint>' or 'BLOCKED <fingerprint>')
   --relay HOST:PORT   also register at this relay so viewers can reach this computer by ID from
                       anywhere (no port forwarding). The relay never sees screen or keys.
   --id N              use this nine digit ID instead of the saved one
   --no-prompt         never ask; only --allow fingerprints get in
-Every other viewer is shown on this terminal and must be approved with y.
+Every other viewer is shown on this terminal, with a warning when it is new, and must be approved with y.
+Blocked viewers (see 'block' above) are refused without a question; they are kept in ~/.config/nexdesk/peer/viewers.
 The agent's own fingerprint is printed at start: give it to the viewer's user to compare.";
 
 pub fn run() {
     let mut listen = format!("127.0.0.1:{}", crate::DEFAULT_PORT);
     let mut allow = Vec::new();
     let (mut view_only, mut prompt, mut clipboard, mut stdio) = (false, true, true, false);
+    let (mut shield, mut shield_words) = (true, Vec::<String>::new());
     let mut grace = 60u64;
     let (mut relay, mut forced_id) = (None::<String>, None::<String>);
     let mut args = std::env::args().skip(1);
@@ -45,6 +53,11 @@ pub fn run() {
             "--view-only" => view_only = true,
             "--no-prompt" => prompt = false,
             "--no-clipboard" => clipboard = false,
+            "--no-shield" => shield = false,
+            "--shield-word" => shield_words.push(
+                args.next()
+                    .unwrap_or_else(|| die("--shield-word needs a word")),
+            ),
             "--relay" => {
                 relay = Some(
                     args.next()
@@ -98,34 +111,62 @@ pub fn run() {
             let _ = std::io::stdout().flush();
         }
     }
+    let viewers = Arc::new(Mutex::new(Viewers::load(&dir)));
+    let seen = viewers.clone();
     let mut policy = Policy::new(
         view_only,
         clipboard,
         allow,
         prompt.then(|| {
-            Box::new(move |peer: &nexdesk_crypto::IdentityPublic| {
-                if stdio {
-                    // one line out, one line in; the fingerprint is plain ASCII
-                    println!("REQUEST {}", peer.fingerprint_string());
-                    let _ = std::io::stdout().flush();
-                    return conn_rx
+            Box::new(
+                move |peer: &nexdesk_crypto::IdentityPublic, origin: Origin| {
+                    let times = seen
                         .lock()
-                        .ok()
-                        .and_then(|r| r.recv().ok())
-                        .unwrap_or(false);
-                }
-                eprint!(
-                    "\nA viewer wants to connect.\n  fingerprint: {}\nAccept? [y/N] ",
-                    peer.fingerprint_string()
-                );
-                let _ = std::io::stderr().flush();
-                let mut line = String::new();
-                let _ = std::io::stdin().lock().read_line(&mut line);
-                line.trim().eq_ignore_ascii_case("y")
-            }) as Box<dyn Fn(&_) -> bool + Send + Sync>
+                        .map(|v| v.times_allowed(&peer.fingerprint_string()))
+                        .unwrap_or(0);
+                    let via_relay = origin == Origin::Relay;
+                    if stdio {
+                        // one line out, one line in; the fingerprint is plain ASCII
+                        println!(
+                            "RISK {times} {}",
+                            if via_relay { "relay" } else { "direct" }
+                        );
+                        println!("REQUEST {}", peer.fingerprint_string());
+                        let _ = std::io::stdout().flush();
+                        return conn_rx
+                            .lock()
+                            .ok()
+                            .and_then(|r| r.recv().ok())
+                            .unwrap_or(false);
+                    }
+                    eprintln!("\nA viewer wants to connect.");
+                    for w in consent_warnings(times, via_relay) {
+                        eprintln!("  ! {w}");
+                    }
+                    eprint!(
+                        "  fingerprint: {}\nAccept? [y/N] ",
+                        peer.fingerprint_string()
+                    );
+                    let _ = std::io::stderr().flush();
+                    let mut line = String::new();
+                    let _ = std::io::stdin().lock().read_line(&mut line);
+                    line.trim().eq_ignore_ascii_case("y")
+                },
+            ) as crate::host::Prompt
         }),
     );
     policy.reconnect_grace = std::time::Duration::from_secs(grace);
+    policy.viewers = viewers;
+    policy.shield = shield.then(|| Shield::with_extra(&shield_words));
+    if stdio {
+        policy.on_session = Some(Arc::new(|fp: Option<&str>| {
+            match fp {
+                Some(f) => println!("SESSION {f}"),
+                None => println!("SESSION-END"),
+            }
+            let _ = std::io::stdout().flush();
+        }));
+    }
     if prompt && !view_only {
         policy.files = Some(Arc::new(move |summary: &str| {
             let mut it = summary.splitn(3, '|');
@@ -177,6 +218,17 @@ pub fn run() {
                 let line = line.trim_end_matches('\r');
                 if let Some(t) = line.strip_prefix("chat ") {
                     policy.send_chat(t);
+                } else if line == "end" || line == "block" {
+                    let block = line == "block";
+                    match policy.end_session(block) {
+                        Ok(Some(fp)) => {
+                            println!("{} {fp}", if block { "BLOCKED" } else { "ENDED" })
+                        }
+                        Ok(None) => println!("WARN Nobody is connected."),
+                        // the session still ends; only saving the block failed
+                        Err(e) => println!("WARN Session ended, but the block was not saved: {e}"),
+                    }
+                    let _ = std::io::stdout().flush();
                 } else if let Some(a) = line.strip_prefix("files ") {
                     let _ = files_tx.send(a.trim().eq_ignore_ascii_case("yes"));
                 } else {
@@ -214,7 +266,7 @@ pub fn run() {
         nexdesk_network::client::register(
             relay,
             my_id,
-            move |s| handle_stream(s, &id2, &policy2, &busy2, &log2),
+            move |s| handle_stream_via(s, Origin::Relay, &id2, &policy2, &busy2, &log2),
             move |st| {
                 eprintln!("relay status: {st}");
                 if stdio {

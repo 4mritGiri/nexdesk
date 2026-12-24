@@ -14,6 +14,7 @@ pub mod overlay;
 pub mod paths;
 pub mod platform;
 pub mod screen;
+pub mod shield;
 pub mod shot;
 pub mod store;
 pub mod viewer;

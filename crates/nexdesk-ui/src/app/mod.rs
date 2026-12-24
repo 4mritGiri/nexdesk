@@ -227,6 +227,12 @@ pub struct NexDeskApp {
     /// Relay used by the connection attempt in progress (ID connections only).
     pending_relay: Option<String>,
     agent_request: Option<String>,
+    /// Scam shield, for the question above: times this viewer was allowed before, came by relay,
+    /// and when the question appeared (Allow waits a few seconds for a stranger).
+    agent_risk: Option<(u32, bool)>,
+    agent_request_at: Option<std::time::Instant>,
+    /// The viewer controlling this computer right now.
+    agent_session: Option<String>,
     /// The connected viewer wants to send files: (count, bytes, first name).
     files_request: Option<(u32, u64, String)>,
     chat_log: Vec<(bool, String)>,
@@ -458,6 +464,9 @@ impl NexDeskApp {
             relay_status: String::new(),
             pending_relay: None,
             agent_request: None,
+            agent_risk: None,
+            agent_request_at: None,
+            agent_session: None,
             files_request: None,
             chat_log: Vec::new(),
             chat_input: make_input(cx, "Message to the person connected", ""),

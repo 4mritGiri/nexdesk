@@ -9,6 +9,7 @@ use nexdesk_crypto::{Identity, IdentityPublic, Responder};
 
 use crate::link::{read_frame, write_frame, Reader, Writer, MAX_PRE_AUTH};
 use crate::platform::{Capture, Display, Injector};
+use crate::shield::{Shield, Viewers};
 use crate::wire::Msg;
 use crate::PeerError;
 
@@ -19,6 +20,20 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// newest picture instead, so the viewer is never seconds behind.
 const MAX_INFLIGHT: u32 = 3;
 
+/// How a viewer reached this agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Straight to the listening port (usually the local network).
+    Direct,
+    /// By ID through a relay server, so from anywhere on the internet.
+    Relay,
+}
+
+/// Asked for every viewer not on the allow list.
+pub type Prompt = Box<dyn Fn(&IdentityPublic, Origin) -> bool + Send + Sync>;
+/// Told when a session starts (with the viewer's fingerprint) and when it ends (`None`).
+pub type SessionHook = Arc<dyn Fn(Option<&str>) + Send + Sync>;
+
 /// Who may connect and what they may do.
 pub struct Policy {
     /// The viewer sees the screen but its input is ignored.
@@ -28,7 +43,7 @@ pub struct Policy {
     /// Fingerprints (`SHA256:...`) that are accepted without asking.
     pub allow: Vec<String>,
     /// Asked for every other viewer; `None` means "deny everyone not on the allow list".
-    pub prompt: Option<Box<dyn Fn(&IdentityPublic) -> bool + Send + Sync>>,
+    pub prompt: Option<Prompt>,
     /// A viewer approved a moment ago may reconnect without being asked again for this long
     /// (its identity is re-verified by the handshake). `Duration::ZERO` always asks.
     pub reconnect_grace: Duration,
@@ -38,8 +53,18 @@ pub struct Policy {
     pub on_chat: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     /// Where accepted files are stored (default: the user's Downloads/NexDesk).
     pub download_dir: Option<std::path::PathBuf>,
+    /// Viewers allowed before and viewers blocked for good. A blocked viewer is refused even when it
+    /// is on the allow list. In memory unless the caller sets one loaded from disk.
+    pub viewers: Arc<Mutex<Viewers>>,
+    /// Windows whose titles match are blacked out before the picture leaves this computer (X11).
+    pub shield: Option<Shield>,
+    pub on_session: Option<SessionHook>,
     outbox: Mutex<Option<mpsc::Sender<Msg>>>,
     recent: Mutex<Option<(String, Instant)>>,
+    /// The viewer of the running session.
+    current: Mutex<Option<String>>,
+    /// The person at this computer ended the session.
+    kick: AtomicBool,
 }
 
 pub type FilesPrompt = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -50,7 +75,7 @@ impl Policy {
         view_only: bool,
         clipboard: bool,
         allow: Vec<String>,
-        prompt: Option<Box<dyn Fn(&IdentityPublic) -> bool + Send + Sync>>,
+        prompt: Option<Prompt>,
     ) -> Self {
         Self {
             view_only,
@@ -61,9 +86,41 @@ impl Policy {
             files: None,
             on_chat: None,
             download_dir: None,
+            viewers: Arc::new(Mutex::new(Viewers::in_memory())),
+            shield: Some(Shield::default()),
+            on_session: None,
             outbox: Mutex::new(None),
             recent: Mutex::new(None),
+            current: Mutex::new(None),
+            kick: AtomicBool::new(false),
         }
+    }
+
+    /// End the running session; with `block`, that viewer is also refused from now on (saved).
+    /// Returns the viewer's fingerprint, or `None` when nobody is connected.
+    pub fn end_session(&self, block: bool) -> Result<Option<String>, PeerError> {
+        let Some(fp) = self.current.lock().ok().and_then(|c| c.clone()) else {
+            return Ok(None);
+        };
+        self.kick.store(true, Ordering::SeqCst);
+        if let Ok(mut r) = self.recent.lock() {
+            *r = None; // no reconnect without a new question
+        }
+        if block {
+            self.viewers
+                .lock()
+                .map_err(|_| PeerError::Proto("viewer list unavailable"))?
+                .block(&fp)?;
+        }
+        Ok(Some(fp))
+    }
+
+    fn is_blocked(&self, fp: &str) -> bool {
+        // a poisoned list counts as "blocked": refuse rather than guess
+        self.viewers
+            .lock()
+            .map(|v| v.is_blocked(fp))
+            .unwrap_or(true)
     }
 
     /// Send a chat line to the connected viewer. False when nobody is connected.
@@ -96,12 +153,24 @@ impl Policy {
         }
     }
 
-    fn permits(&self, peer: &IdentityPublic) -> bool {
+    fn permits(&self, peer: &IdentityPublic, origin: Origin) -> bool {
         let fp = peer.fingerprint_string();
+        if self.is_blocked(&fp) {
+            return false;
+        }
         if self.allow.iter().any(|a| a == &fp) || self.recently_approved(&fp) {
             return true;
         }
-        self.prompt.as_ref().map(|p| p(peer)).unwrap_or(false)
+        let yes = self
+            .prompt
+            .as_ref()
+            .map(|p| p(peer, origin))
+            .unwrap_or(false);
+        if yes {
+            // only a count for the next question; failing to save it changes nothing now
+            let _ = self.viewers.lock().map(|mut v| v.allowed(&fp));
+        }
+        yes
     }
 }
 
@@ -117,6 +186,7 @@ fn authenticate(
     mut stream: TcpStream,
     id: &Identity,
     policy: &Policy,
+    origin: Origin,
 ) -> Result<(Reader, Writer, IdentityPublic), PeerError> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
@@ -127,7 +197,7 @@ fn authenticate(
     let msg3 = read_frame(&mut stream, MAX_PRE_AUTH)?;
     // The consent prompt may take a while: lift the handshake timeout for it.
     stream.set_read_timeout(None)?;
-    let (session, peer) = waiting.finish(&msg3, |p| policy.permits(p))?;
+    let (session, peer) = waiting.finish(&msg3, |p| policy.permits(p, origin))?;
     stream.set_read_timeout(Some(IDLE_TIMEOUT))?;
     stream.set_write_timeout(None)?;
     let (sealer, opener) = session.split();
@@ -145,11 +215,37 @@ pub fn serve_connection(
     id: &Identity,
     policy: &Policy,
 ) -> Result<String, PeerError> {
-    let (reader, mut writer, peer) = authenticate(stream, id, policy)?;
+    serve_connection_via(stream, id, policy, Origin::Direct)
+}
+
+/// Like [`serve_connection`], saying how the viewer got here (shown in the consent question).
+pub fn serve_connection_via(
+    stream: TcpStream,
+    id: &Identity,
+    policy: &Policy,
+    origin: Origin,
+) -> Result<String, PeerError> {
+    let (reader, mut writer, peer) = authenticate(stream, id, policy, origin)?;
     let fp = peer.fingerprint_string();
+    policy.kick.store(false, Ordering::SeqCst);
+    if let Ok(mut c) = policy.current.lock() {
+        *c = Some(fp.clone());
+    }
+    if let Some(f) = &policy.on_session {
+        f(Some(&fp));
+    }
     let result = session_loop(reader, &mut writer, policy);
     writer.shutdown();
-    policy.remember(&fp); // starts the reconnect grace period
+    if let Ok(mut c) = policy.current.lock() {
+        *c = None;
+    }
+    // starts the reconnect grace period, unless the person ended the session themselves
+    if !policy.kick.swap(false, Ordering::SeqCst) {
+        policy.remember(&fp);
+    }
+    if let Some(f) = &policy.on_session {
+        f(None);
+    }
     result.map(|_| fp)
 }
 
@@ -163,7 +259,13 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
             return Err(e);
         }
     };
-    let open = |sel: usize| display.capture(sel);
+    // every capture (also after a monitor switch or resize) hides the shielded windows
+    let open = |sel: usize| {
+        display.capture(sel).map(|mut c| {
+            c.set_shield(policy.shield.clone());
+            c
+        })
+    };
     let mut capture = match open(0) {
         Ok(c) => c,
         Err(e) => {
@@ -375,6 +477,12 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
     let result = (|| -> Result<(), PeerError> {
         while !done.load(Ordering::Relaxed) {
             let t0 = Instant::now();
+            if policy.kick.load(Ordering::SeqCst) {
+                let _ = writer.send(&Msg::Bye(
+                    "The person at the other computer ended the session.".into(),
+                ));
+                break;
+            }
             while let Ok(m) = rx.try_recv() {
                 match m {
                     Msg::SelectMonitor(i) => {
@@ -486,6 +594,18 @@ pub fn handle_stream(
     busy: &Arc<AtomicBool>,
     log: &Log,
 ) {
+    handle_stream_via(stream, Origin::Direct, id, policy, busy, log)
+}
+
+/// Like [`handle_stream`], saying how the viewer got here.
+pub fn handle_stream_via(
+    stream: TcpStream,
+    origin: Origin,
+    id: &Arc<Identity>,
+    policy: &Arc<Policy>,
+    busy: &Arc<AtomicBool>,
+    log: &Log,
+) {
     let from = stream
         .peer_addr()
         .map(|a| a.to_string())
@@ -497,7 +617,7 @@ pub fn handle_stream(
     let (id, policy, busy, log) = (id.clone(), policy.clone(), busy.clone(), log.clone());
     std::thread::spawn(move || {
         log(&format!("connection from {from}"));
-        match serve_connection(stream, &id, &policy) {
+        match serve_connection_via(stream, &id, &policy, origin) {
             Ok(fp) => log(&format!("session with {fp} ended")),
             Err(e) => {
                 log(&format!("connection from {from} failed: {e}"));
@@ -520,16 +640,25 @@ mod tests {
     fn reconnect_grace_only_covers_the_same_viewer_for_a_short_time() {
         let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
         let p = Policy::new(false, true, vec![], None);
-        assert!(!p.permits(a.public()), "nobody is approved at first");
+        assert!(
+            !p.permits(a.public(), Origin::Direct),
+            "nobody is approved at first"
+        );
         p.remember(&a.public().fingerprint_string());
         assert!(
-            p.permits(a.public()),
+            p.permits(a.public(), Origin::Direct),
             "same identity right after its session"
         );
-        assert!(!p.permits(b.public()), "another identity is not covered");
+        assert!(
+            !p.permits(b.public(), Origin::Direct),
+            "another identity is not covered"
+        );
         let mut p = Policy::new(false, true, vec![], None);
         p.reconnect_grace = Duration::ZERO;
         p.remember(&a.public().fingerprint_string());
-        assert!(!p.permits(a.public()), "grace 0 always asks");
+        assert!(
+            !p.permits(a.public(), Origin::Direct),
+            "grace 0 always asks"
+        );
     }
 }

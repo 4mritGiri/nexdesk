@@ -66,11 +66,39 @@ impl NexDeskApp {
                     AgentEvent::Identity(f) => self.agent_fp = Some(f),
                     AgentEvent::Id(i) => self.agent_id = Some(i),
                     AgentEvent::Relay(t) => self.relay_status = t,
+                    AgentEvent::Risk(times, relay) => self.agent_risk = Some((times, relay)),
                     AgentEvent::Request(f) => {
                         self.agent_request = Some(f);
+                        self.agent_request_at = Some(std::time::Instant::now());
                         self.nav.screen = Screen::Remote; // make sure the person sees the question
                         #[cfg(unix)]
                         crate::instance::raise(); // and that this window is in front
+                    }
+                    AgentEvent::Session(f) => {
+                        self.agent_session = Some(f);
+                        nexdesk_core::logs::console(
+                            LogLevel::Info,
+                            "remote",
+                            "a viewer is controlling this computer",
+                        );
+                    }
+                    AgentEvent::SessionEnd => self.agent_session = None,
+                    AgentEvent::Ended(_, blocked) => {
+                        self.remote_msg = if blocked {
+                            "Session ended and that computer is blocked: it can never connect again."
+                        } else {
+                            "Session ended."
+                        }
+                        .into();
+                        nexdesk_core::logs::console(
+                            LogLevel::Info,
+                            "remote",
+                            if blocked {
+                                "session ended by the user, viewer blocked"
+                            } else {
+                                "session ended by the user"
+                            },
+                        );
                     }
                     AgentEvent::Warn(t) => self.remote_msg = t,
                     AgentEvent::Files(c, b, n) => {
@@ -93,6 +121,7 @@ impl NexDeskApp {
         if exited {
             self.agent = None;
             self.agent_request = None;
+            self.agent_session = None;
             self.files_request = None;
             self.agent_fp = None;
             self.agent_id = None;
@@ -264,6 +293,7 @@ impl NexDeskApp {
             self.agent_id = None;
             self.relay_status.clear();
             self.agent_request = None;
+            self.agent_session = None;
             self.remote_msg = "Sharing stopped.".into();
             nexdesk_core::logs::console(LogLevel::Info, "remote", "screen sharing stopped");
             return;
@@ -345,9 +375,32 @@ impl NexDeskApp {
     }
 
     pub(super) fn answer_request(&mut self, yes: bool) {
+        // a stranger cannot be let in before the warning had time to be read (also not by Enter)
+        if yes && self.allow_wait() > 0 {
+            return;
+        }
         if let Some(a) = self.agent.as_mut() {
             a.answer(yes);
         }
         self.agent_request = None;
+        self.agent_risk = None;
+        self.agent_request_at = None;
+    }
+
+    /// Seconds left before Allow works: 5 for a viewer never allowed before, 0 otherwise.
+    pub(super) fn allow_wait(&self) -> u64 {
+        const STRANGER_WAIT: u64 = 5;
+        let stranger = self.agent_risk.map(|(n, _)| n == 0).unwrap_or(true);
+        match (stranger, self.agent_request_at) {
+            (true, Some(t)) => STRANGER_WAIT.saturating_sub(t.elapsed().as_secs()),
+            _ => 0,
+        }
+    }
+
+    /// End the session of the viewer controlling this computer; `block` refuses it from now on.
+    pub fn end_agent_session(&mut self, block: bool) {
+        if let Some(a) = self.agent.as_mut() {
+            a.end_session(block);
+        }
     }
 }

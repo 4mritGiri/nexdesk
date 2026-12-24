@@ -10,6 +10,7 @@ use x11rb::rust_connection::RustConnection;
 
 use super::xshm::ShmImage;
 use crate::frame::{dirty_rects, extract};
+use crate::shield::Shield;
 use crate::wire::{pack_pixels, Msg, Rect, MAX_MONITORS};
 use crate::PeerError;
 
@@ -136,6 +137,120 @@ pub struct XCapture {
     last_grab: Instant,
     /// Shared memory for the grab; `None` reads through the socket with GetImage.
     shm: Option<ShmImage>,
+    /// Windows hidden from the viewer, and where they were at the last scan (root coordinates).
+    shield: Option<Shield>,
+    masked: Vec<(i32, i32, i32, i32)>,
+}
+
+/// Grey stripes, so a hidden window is visibly hidden rather than looking broken.
+fn paint_masks(
+    buf: &mut [u8],
+    (ox, oy, w, h): (i32, i32, i32, i32),
+    rects: &[(i32, i32, i32, i32)],
+) {
+    for &(rx, ry, rw, rh) in rects {
+        // clip to the captured area, in capture coordinates
+        let (x0, y0) = ((rx - ox).max(0), (ry - oy).max(0));
+        let (x1, y1) = ((rx - ox + rw).min(w), (ry - oy + rh).min(h));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y as usize * w as usize + x as usize) * 4;
+                let v = if ((x + y) / 12) % 2 == 0 { 0x2a } else { 0x36 };
+                if let Some(p) = buf.get_mut(i..i + 4) {
+                    p.copy_from_slice(&[v, v, v, 0]);
+                }
+            }
+        }
+    }
+}
+
+/// Visible top-level windows whose title the shield hides, as (x, y, w, h) in root coordinates.
+/// Uses the window manager's client list, or the root's children when there is no window manager.
+fn shielded_windows(
+    conn: &RustConnection,
+    root: Window,
+    shield: &Shield,
+) -> Vec<(i32, i32, i32, i32)> {
+    use x11rb::protocol::xproto::{AtomEnum, MapState};
+    let atom = |name: &[u8]| {
+        conn.intern_atom(false, name)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
+    };
+    let (Some(client_list), Some(net_name), Some(utf8)) = (
+        atom(b"_NET_CLIENT_LIST"),
+        atom(b"_NET_WM_NAME"),
+        atom(b"UTF8_STRING"),
+    ) else {
+        return Vec::new();
+    };
+    let mut windows: Vec<Window> = conn
+        .get_property(false, root, client_list, AtomEnum::WINDOW, 0, 4096)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32().map(|v| v.collect()))
+        .unwrap_or_default();
+    if windows.is_empty() {
+        windows = conn
+            .query_tree(root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|t| t.children)
+            .unwrap_or_default();
+    }
+    windows.truncate(1024);
+    // send every request first, then collect the replies: one round trip per kind, not per window
+    let attrs: Vec<_> = windows
+        .iter()
+        .map(|&w| conn.get_window_attributes(w).ok())
+        .collect();
+    let names: Vec<_> = windows
+        .iter()
+        .map(|&w| conn.get_property(false, w, net_name, utf8, 0, 256).ok())
+        .collect();
+    let legacy: Vec<_> = windows
+        .iter()
+        .map(|&w| {
+            conn.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 256)
+                .ok()
+        })
+        .collect();
+    let mut hidden = Vec::new();
+    for ((&w, a), (n, l)) in windows.iter().zip(attrs).zip(names.into_iter().zip(legacy)) {
+        let viewable = a
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.map_state == MapState::VIEWABLE)
+            .unwrap_or(false);
+        let title = n
+            .and_then(|c| c.reply().ok())
+            .map(|r| String::from_utf8_lossy(&r.value).into_owned())
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                // WM_NAME in STRING is Latin-1
+                l.and_then(|c| c.reply().ok())
+                    .map(|r| r.value.iter().map(|&b| b as char).collect())
+            })
+            .unwrap_or_default();
+        if !viewable || !shield.hides(&title) {
+            continue;
+        }
+        let geo = conn.get_geometry(w).ok().and_then(|c| c.reply().ok());
+        let pos = conn
+            .translate_coordinates(w, root, 0, 0)
+            .ok()
+            .and_then(|c| c.reply().ok());
+        if let (Some(g), Some(p)) = (geo, pos) {
+            let b = i32::from(g.border_width);
+            hidden.push((
+                i32::from(p.dst_x) - b,
+                i32::from(p.dst_y) - b,
+                i32::from(g.width) + 2 * b,
+                i32::from(g.height) + 2 * b,
+            ));
+        }
+    }
+    hidden
 }
 
 /// Monitors from RandR; the whole screen when RandR is missing or lists nothing usable.
@@ -236,7 +351,35 @@ impl XCapture {
             damage,
             last_grab: Instant::now(),
             shm,
+            shield: None,
+            masked: Vec::new(),
         })
+    }
+
+    /// Hide windows whose title matches (`None` shows everything).
+    pub(super) fn set_shield(&mut self, shield: Option<Shield>) {
+        self.shield = shield;
+        self.masked.clear();
+    }
+
+    /// The grab with shielded windows painted over. The windows are looked up *after* the grab, so a
+    /// window that just appeared or was just retitled is already covered in this picture; the rectangles
+    /// of the previous lookup are painted too, so a window that moved meanwhile is covered at both places.
+    fn grab_shielded(&mut self) -> Result<Vec<u8>, PeerError> {
+        let mut buf = self.grab()?;
+        if let Some(shield) = &self.shield {
+            let now = shielded_windows(&self.conn, self.root, shield);
+            let area = (
+                i32::from(self.ox),
+                i32::from(self.oy),
+                i32::from(self.w),
+                i32::from(self.h),
+            );
+            paint_masks(&mut buf, area, &self.masked);
+            paint_masks(&mut buf, area, &now);
+            self.masked = now;
+        }
+        Ok(buf)
     }
 
     pub(super) fn grab(&self) -> Result<Vec<u8>, PeerError> {
@@ -362,7 +505,7 @@ impl XCapture {
             return Ok(Vec::new());
         }
         self.last_grab = Instant::now();
-        let cur = self.grab()?;
+        let cur = self.grab_shielded()?;
         let rects = dirty_rects(&self.prev, &cur, self.w as usize, self.h as usize);
         let msgs = rects
             .into_iter()
@@ -413,5 +556,102 @@ mod tests {
         let b = c.grab_socket().expect("GetImage grab");
         assert_eq!(a.len(), c.w as usize * c.h as usize * 4);
         assert!(a == b, "both paths read the same pixels");
+    }
+}
+
+#[cfg(test)]
+mod shield_tests {
+    use super::*;
+    use x11rb::protocol::xproto::{AtomEnum, CreateWindowAux, PropMode, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    fn window(conn: &RustConnection, root: Window, x: i16, title: &str) -> Window {
+        let w = conn.generate_id().expect("id");
+        let white = conn.setup().roots[0].white_pixel;
+        conn.create_window(
+            0,
+            w,
+            root,
+            x,
+            10,
+            40,
+            30,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().background_pixel(white),
+        )
+        .expect("create");
+        conn.change_property8(
+            PropMode::REPLACE,
+            w,
+            AtomEnum::WM_NAME,
+            AtomEnum::STRING,
+            title.as_bytes(),
+        )
+        .expect("title");
+        conn.map_window(w).expect("map");
+        w
+    }
+
+    fn pixel(buf: &[u8], w: u16, x: usize, y: usize) -> [u8; 3] {
+        let i = (y * w as usize + x) * 4;
+        [buf[i], buf[i + 1], buf[i + 2]]
+    }
+
+    /// Run under xvfb-run; skipped without DISPLAY.
+    #[test]
+    fn banking_windows_are_painted_over_before_the_picture_leaves() {
+        if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("no DISPLAY, skipping");
+            return;
+        }
+        let (conn, n) = x11rb::connect(None).expect("connect");
+        let root = conn.setup().roots[n].root;
+        let bank = window(&conn, root, 10, "My Bank - Online Banking");
+        let _term = window(&conn, root, 100, "Terminal");
+        conn.flush().expect("flush");
+        std::thread::sleep(Duration::from_millis(200));
+
+        let mut c = XCapture::new(0).expect("capture");
+        let raw = c.grab().expect("grab");
+        assert_eq!(
+            pixel(&raw, c.w, 20, 20),
+            [255; 3],
+            "the bank window is on screen"
+        );
+
+        c.set_shield(Some(Shield::default()));
+        let shown = c.grab_shielded().expect("grab");
+        assert_ne!(pixel(&shown, c.w, 20, 20), [255; 3], "bank window hidden");
+        assert_ne!(pixel(&shown, c.w, 49, 39), [255; 3], "to its last pixel");
+        assert_eq!(
+            pixel(&shown, c.w, 110, 20),
+            [255; 3],
+            "other windows stay visible"
+        );
+
+        // with a window manager the client list is used instead of the root's children
+        let list = conn
+            .intern_atom(false, b"_NET_CLIENT_LIST")
+            .expect("atom")
+            .reply()
+            .expect("atom")
+            .atom;
+        conn.change_property32(PropMode::REPLACE, root, list, AtomEnum::WINDOW, &[bank])
+            .expect("list");
+        conn.flush().expect("flush");
+        let shown = c.grab_shielded().expect("grab");
+        assert_ne!(
+            pixel(&shown, c.w, 20, 20),
+            [255; 3],
+            "hidden via the client list"
+        );
+
+        c.set_shield(None);
+        let shown = c.grab_shielded().expect("grab");
+        assert_eq!(pixel(&shown, c.w, 20, 20), [255; 3], "--no-shield shows it");
+        let _ = conn.delete_property(root, list);
+        let _ = conn.flush();
     }
 }

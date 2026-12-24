@@ -46,7 +46,8 @@ debug: check-deps
 	$(CARGO) build --workspace $(FEATURES)
 
 test: check-deps
-	$(CARGO) test --workspace $(FEATURES)
+	@# the peer tests share an X server (xvfb-run): never ask a real Wayland desktop to share its screen
+	NEXDESK_BACKEND=x11 $(CARGO) test --workspace $(FEATURES)
 
 e2e:
 	scripts/e2e.sh

@@ -539,3 +539,108 @@ pub fn remote_dialog(
             ),
     )
 }
+
+/// "Allow remote control?" with the scam shield: warnings first (in warning colour), then the
+/// fingerprint. `allow_in` > 0 keeps Allow disabled and counts down, so a stranger is never let in
+/// on reflex. Deny is always available.
+pub fn consent_dialog(
+    warnings: Vec<String>,
+    lines: Vec<String>,
+    allow_in: u64,
+    on_allow: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_deny: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let mut notes = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded(px(10.))
+        .bg(warn_soft());
+    for w in warnings {
+        notes = notes.child(
+            div()
+                .flex()
+                .gap_2()
+                .text_sm()
+                .text_color(warn())
+                .child(ico("shield", 14., warn()))
+                .child(div().flex_1().child(w)),
+        );
+    }
+    let mut body = div().flex().flex_col().gap_2();
+    for line in lines {
+        body = body.child(div().text_sm().text_color(muted()).child(line));
+    }
+    let allow_label: SharedString = if allow_in > 0 {
+        format!("Allow ({allow_in})").into()
+    } else {
+        "Allow".into()
+    };
+    modal_overlay(
+        modal_card(520., elevated(), 16.)
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Allow remote control?"),
+            )
+            .child(notes)
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("rd-accept", allow_label)
+                            .enabled(allow_in == 0)
+                            .on_click(on_allow),
+                    )
+                    .child(Button::new("rd-cancel", "Deny").primary().on_click(on_deny)),
+            ),
+    )
+}
+
+/// Red bar across the top while a viewer controls this computer, with a way out that is always one
+/// click away: end the session, or end it and never let that computer in again.
+pub fn controlled_banner(
+    fingerprint: &str,
+    on_end: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_block: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let short: String = fingerprint
+        .trim_start_matches("SHA256:")
+        .chars()
+        .take(8)
+        .collect();
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .py_2()
+        .bg(danger_soft())
+        .border_b_1()
+        .border_color(danger())
+        .child(ico("shield", 14., danger()))
+        .child(
+            div()
+                .flex_1()
+                .text_sm()
+                .text_color(danger())
+                .child(format!(
+                    "Another computer ({short}…) is controlling this one. If you did not expect this, press Stop and block."
+                )),
+        )
+        .child(Button::new("ctl-end", "End session").on_click(on_end))
+        .child(
+            Button::new("ctl-block", "Stop and block")
+                .variant(Variant::Danger)
+                .on_click(on_block),
+        )
+}

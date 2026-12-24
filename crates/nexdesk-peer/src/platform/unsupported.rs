@@ -34,6 +34,9 @@ impl Capture {
     pub fn region(&self) -> (i16, i16, u16, u16) {
         match *self {}
     }
+    pub fn set_shield(&mut self, _shield: Option<crate::shield::Shield>) {
+        match *self {}
+    }
     pub fn cursor(&mut self) -> Option<Msg> {
         match *self {}
     }
