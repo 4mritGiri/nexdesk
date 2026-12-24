@@ -203,7 +203,7 @@ pub fn remote_view(
     msg: &str,
     probing: bool,
     sharing: bool,
-    _fingerprint: Option<String>,
+    fingerprint: Option<String>,
     _relay_input: Entity<TextInput>,
     agent_id: Option<String>,
     _relay_status: String,
@@ -392,19 +392,31 @@ pub fn remote_view(
                             )),
                     ),
             )
-            // One-time PIN
+            // This computer's fingerprint: what the other person compares before they are let in
+            // (there is no PIN; every viewer is approved in the consent question)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().text_color(muted()).child(format!(
-                        "One-Time PIN: {}",
-                        if sharing { "948210" } else { "——" }
-                    )))
                     .child(
                         div()
-                            .id("rotate-pin")
+                            .text_sm()
+                            .text_color(muted())
+                            .child(match fingerprint.as_deref() {
+                                Some(fp) => format!(
+                                    "Fingerprint: {}…",
+                                    fp.trim_start_matches("SHA256:")
+                                        .chars()
+                                        .take(17)
+                                        .collect::<String>()
+                                ),
+                                None => "Start sharing to get an ID".to_string(),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("new-id")
                             .flex()
                             .items_center()
                             .gap_1()
@@ -415,7 +427,7 @@ pub fn remote_view(
                                 this.new_id(cx);
                             }))
                             .child(ico("refresh-cw", 11., accent()))
-                            .child("Rotate PIN"),
+                            .child("New ID"),
                     ),
             )
             // Start/stop sharing
