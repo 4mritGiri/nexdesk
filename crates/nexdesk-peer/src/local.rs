@@ -35,6 +35,17 @@ fn owns(ip: IpAddr) -> bool {
         .unwrap_or(false)
 }
 
+/// This computer's address on the local network (the one used to reach other networks), for a helper
+/// on the same network when no relay is set. Nothing is sent: a UDP socket only picks a route.
+pub fn lan_address() -> Option<IpAddr> {
+    let ip = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect(("192.0.2.1", 9)).map(|_| s))
+        .and_then(|s| s.local_addr())
+        .ok()?
+        .ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

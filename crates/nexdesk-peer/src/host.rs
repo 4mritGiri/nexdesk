@@ -20,6 +20,77 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// newest picture instead, so the viewer is never seconds behind.
 const MAX_INFLIGHT: u32 = 3;
 
+/// Slow-connection picture (grey, 5 frames a second): always, never, or when the link cannot keep up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Economy {
+    Off,
+    On,
+    Auto,
+}
+
+/// Frame time while the economy picture is on.
+const ECONOMY_FRAME_TIME: Duration = Duration::from_millis(200);
+
+/// Decides when the economy picture is on. In `Auto` it watches how much of the last few seconds the
+/// agent spent waiting for the viewer to show earlier frames: mostly waiting means the link is the
+/// bottleneck. It switches on after 3 s like that and off again after 10 s of hardly waiting.
+pub struct Saver {
+    mode: Economy,
+    on: bool,
+    window_start: Instant,
+    waited: Duration,
+    calm_since: Option<Instant>,
+}
+
+impl Saver {
+    pub fn new(mode: Economy, now: Instant) -> Self {
+        Self {
+            mode,
+            on: mode == Economy::On,
+            window_start: now,
+            waited: Duration::ZERO,
+            calm_since: None,
+        }
+    }
+
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Note `waited` time spent waiting for acknowledgements; returns `Some(new state)` on a switch.
+    pub fn note(&mut self, waited: Duration, now: Instant) -> Option<bool> {
+        if self.mode != Economy::Auto {
+            return None;
+        }
+        self.waited += waited;
+        let span = now.saturating_duration_since(self.window_start);
+        if span < Duration::from_secs(3) {
+            return None;
+        }
+        let share = self.waited.as_secs_f64() / span.as_secs_f64();
+        self.window_start = now;
+        self.waited = Duration::ZERO;
+        if !self.on && share > 0.5 {
+            self.on = true;
+            self.calm_since = None;
+            return Some(true);
+        }
+        if self.on {
+            if share < 0.1 {
+                let since = *self.calm_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= Duration::from_secs(9) {
+                    self.on = false;
+                    self.calm_since = None;
+                    return Some(false);
+                }
+            } else {
+                self.calm_since = None;
+            }
+        }
+        None
+    }
+}
+
 /// How a viewer reached this agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -33,6 +104,8 @@ pub enum Origin {
 pub type Prompt = Box<dyn Fn(&IdentityPublic, Origin) -> bool + Send + Sync>;
 /// Told when a session starts (with the viewer's fingerprint) and when it ends (`None`).
 pub type SessionHook = Arc<dyn Fn(Option<&str>) + Send + Sync>;
+/// Told when the slow-connection picture switches on (`true`) or off.
+pub type EconomyHook = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Who may connect and what they may do.
 pub struct Policy {
@@ -59,6 +132,10 @@ pub struct Policy {
     /// Windows whose titles match are blacked out before the picture leaves this computer (X11).
     pub shield: Option<Shield>,
     pub on_session: Option<SessionHook>,
+    /// Slow-connection picture; `Auto` by default.
+    pub economy: Economy,
+    /// Told when the economy picture switches on (`true`) or off.
+    pub on_economy: Option<EconomyHook>,
     outbox: Mutex<Option<mpsc::Sender<Msg>>>,
     recent: Mutex<Option<(String, Instant)>>,
     /// The viewer of the running session.
@@ -89,6 +166,8 @@ impl Policy {
             viewers: Arc::new(Mutex::new(Viewers::in_memory())),
             shield: Some(Shield::default()),
             on_session: None,
+            economy: Economy::Auto,
+            on_economy: None,
             outbox: Mutex::new(None),
             recent: Mutex::new(None),
             current: Mutex::new(None),
@@ -249,6 +328,20 @@ pub fn serve_connection_via(
     result.map(|_| fp)
 }
 
+/// The picture mode switched: the viewer's person reads why in the chat, this computer's in its hook.
+fn tell_economy(on: bool, writer: &mut Writer, policy: &Policy) -> Result<(), PeerError> {
+    let text = if on {
+        "[NexDesk] The connection is slow: sending a simpler grey picture so it keeps up."
+    } else {
+        "[NexDesk] The connection is fast again: full colour is back."
+    };
+    writer.send(&Msg::Chat(crate::wire::clean_chat(text)))?;
+    if let Some(f) = &policy.on_economy {
+        f(on);
+    }
+    Ok(())
+}
+
 fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<(), PeerError> {
     // Wayland: the desktop's own dialog asks the person at this computer what to share (nothing is
     // captured before they answer). X11: the screen is read directly.
@@ -259,10 +352,13 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
             return Err(e);
         }
     };
-    // every capture (also after a monitor switch or resize) hides the shielded windows
+    // every capture (also after a monitor switch or resize) hides the shielded windows and uses the
+    // current picture mode
+    let economy = std::cell::Cell::new(policy.economy == Economy::On);
     let open = |sel: usize| {
         display.capture(sel).map(|mut c| {
             c.set_shield(policy.shield.clone());
+            c.set_economy(economy.get());
             c
         })
     };
@@ -474,6 +570,7 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
     let mut last_size_check = Instant::now();
     // flow control: updates sent, and when we started waiting for the viewer to catch up
     let (mut sent, mut flow, mut waiting_since) = (0u32, true, None::<Instant>);
+    let mut saver = Saver::new(policy.economy, Instant::now());
     let result = (|| -> Result<(), PeerError> {
         while !done.load(Ordering::Relaxed) {
             let t0 = Instant::now();
@@ -504,10 +601,26 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
                 if acked.load(Ordering::Relaxed) == 0 && since.elapsed() > Duration::from_secs(3) {
                     flow = false; // a viewer that never acknowledges (older version): no flow control
                 }
+                let before = Instant::now();
                 std::thread::sleep(Duration::from_millis(2));
+                // only viewers that acknowledge tell us anything about the link
+                if acked.load(Ordering::Relaxed) > 0 {
+                    if let Some(on) = saver.note(before.elapsed(), Instant::now()) {
+                        economy.set(on);
+                        capture.set_economy(on);
+                        tell_economy(on, writer, policy)?;
+                    }
+                }
                 continue;
             }
             waiting_since = None;
+            if flow && acked.load(Ordering::Relaxed) > 0 {
+                if let Some(on) = saver.note(Duration::ZERO, Instant::now()) {
+                    economy.set(on);
+                    capture.set_economy(on);
+                    tell_economy(on, writer, policy)?;
+                }
+            }
             if let Some(c) = capture.cursor() {
                 writer.send(&c)?;
             }
@@ -542,7 +655,12 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
                     }
                 }
             }
-            if let Some(rest) = FRAME_TIME.checked_sub(t0.elapsed()) {
+            let frame_time = if saver.on() {
+                ECONOMY_FRAME_TIME
+            } else {
+                FRAME_TIME
+            };
+            if let Some(rest) = frame_time.checked_sub(t0.elapsed()) {
                 std::thread::sleep(rest);
             }
         }
@@ -635,6 +753,38 @@ pub fn handle_stream_via(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn economy_switches_on_when_mostly_waiting_and_off_after_calm() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut s = Saver::new(Economy::Auto, t0);
+        assert!(!s.on());
+        // 3 s of a fast link: nothing happens
+        assert_eq!(s.note(Duration::from_millis(100), at(3000)), None);
+        // the next 3 s mostly waiting for the viewer
+        assert_eq!(s.note(Duration::from_millis(2500), at(6000)), Some(true));
+        assert!(s.on());
+        // calm, but only 6 s of it: stays on
+        assert_eq!(s.note(Duration::ZERO, at(9000)), None);
+        assert_eq!(s.note(Duration::ZERO, at(12000)), None);
+        // a busy window resets the calm period
+        assert_eq!(s.note(Duration::from_millis(1500), at(15000)), None);
+        assert_eq!(s.note(Duration::ZERO, at(18000)), None);
+        assert_eq!(s.note(Duration::ZERO, at(21000)), None);
+        assert_eq!(s.note(Duration::ZERO, at(24000)), None);
+        assert_eq!(s.note(Duration::ZERO, at(27000)), Some(false));
+        assert!(!s.on());
+
+        let mut off = Saver::new(Economy::Off, t0);
+        assert_eq!(
+            off.note(Duration::from_secs(3), at(3000)),
+            None,
+            "never when off"
+        );
+        let on = Saver::new(Economy::On, t0);
+        assert!(on.on(), "always when on");
+    }
 
     #[test]
     fn reconnect_grace_only_covers_the_same_viewer_for_a_short_time() {

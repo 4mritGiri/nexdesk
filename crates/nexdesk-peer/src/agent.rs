@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use std::sync::atomic::AtomicBool;
 
-use crate::host::{handle_stream_via, run_shared, Log, Origin, Policy};
+use crate::host::{handle_stream_via, run_shared, Economy, Log, Origin, Policy};
 use crate::shield::{consent_warnings, Shield, Viewers};
 use crate::store;
 
 const HELP: &str = "nexdesk-agent - share this screen (X11) with an authenticated viewer
 
-USAGE: nexdesk-agent [--listen ADDR:PORT] [--allow SHA256:...]... [--view-only] [--no-clipboard] [--no-shield] [--shield-word W]... [--no-prompt] [--stdio-control] [--relay HOST:PORT [--id N]]
+USAGE: nexdesk-agent [--listen ADDR:PORT] [--allow SHA256:...]... [--view-only] [--no-clipboard] [--no-shield] [--shield-word W]... [--economy auto|on|off] [--no-prompt] [--stdio-control] [--relay HOST:PORT [--id N]]
 
   --listen ADDR:PORT  where to listen (default 127.0.0.1:21118; use 0.0.0.0:21118 for the LAN)
   --allow FINGERPRINT accept this viewer without asking (repeatable)
@@ -20,13 +20,16 @@ USAGE: nexdesk-agent [--listen ADDR:PORT] [--allow SHA256:...]... [--view-only] 
   --no-clipboard      do not share the text clipboard
   --no-shield         do not hide banking, payment and password windows from viewers (X11)
   --shield-word W     also hide windows whose title contains W (repeatable)
+  --economy MODE      slow-connection picture (grey, 5 frames a second): auto (default: when the
+                      viewer cannot keep up), on, off. The viewer is told in the chat when it switches.
   --reconnect-grace S a viewer approved in the last S seconds may reconnect without a new question
                       (default 60; 0 = always ask). Its identity is still verified by the handshake.
   --stdio-control     ask for consent through stdin/stdout (used by the NexDesk manager):
                       prints 'RISK <times allowed before> <direct|relay>' and 'REQUEST <fingerprint>',
                       waits for a line 'yes' or 'no'; 'SESSION <fingerprint>' and 'SESSION-END' frame
                       a session; the line 'end' ends it, 'block' ends it and refuses that viewer for good
-                      (answered with 'ENDED <fingerprint>' or 'BLOCKED <fingerprint>')
+                      (answered with 'ENDED <fingerprint>' or 'BLOCKED <fingerprint>');
+                      'ECONOMY on|off' when the slow-connection picture switches
   --relay HOST:PORT   also register at this relay so viewers can reach this computer by ID from
                       anywhere (no port forwarding). The relay never sees screen or keys.
   --id N              use this nine digit ID instead of the saved one
@@ -40,6 +43,7 @@ pub fn run() {
     let mut allow = Vec::new();
     let (mut view_only, mut prompt, mut clipboard, mut stdio) = (false, true, true, false);
     let (mut shield, mut shield_words) = (true, Vec::<String>::new());
+    let mut economy = Economy::Auto;
     let mut grace = 60u64;
     let (mut relay, mut forced_id) = (None::<String>, None::<String>);
     let mut args = std::env::args().skip(1);
@@ -54,6 +58,14 @@ pub fn run() {
             "--no-prompt" => prompt = false,
             "--no-clipboard" => clipboard = false,
             "--no-shield" => shield = false,
+            "--economy" => {
+                economy = match args.next().as_deref() {
+                    Some("auto") => Economy::Auto,
+                    Some("on") => Economy::On,
+                    Some("off") => Economy::Off,
+                    _ => die("--economy needs auto, on or off"),
+                }
+            }
             "--shield-word" => shield_words.push(
                 args.next()
                     .unwrap_or_else(|| die("--shield-word needs a word")),
@@ -113,6 +125,7 @@ pub fn run() {
     }
     let viewers = Arc::new(Mutex::new(Viewers::load(&dir)));
     let seen = viewers.clone();
+    let helpers_dir = dir.clone();
     let mut policy = Policy::new(
         view_only,
         clipboard,
@@ -140,7 +153,9 @@ pub fn run() {
                             .unwrap_or(false);
                     }
                     eprintln!("\nA viewer wants to connect.");
-                    for w in consent_warnings(times, via_relay) {
+                    let helpers = crate::shield::load_helpers(&helpers_dir);
+                    let helper = helpers.get(&peer.fingerprint_string()).map(String::as_str);
+                    for w in consent_warnings(times, via_relay, helper) {
                         eprintln!("  ! {w}");
                     }
                     eprint!(
@@ -158,7 +173,12 @@ pub fn run() {
     policy.reconnect_grace = std::time::Duration::from_secs(grace);
     policy.viewers = viewers;
     policy.shield = shield.then(|| Shield::with_extra(&shield_words));
+    policy.economy = economy;
     if stdio {
+        policy.on_economy = Some(Arc::new(|on: bool| {
+            println!("ECONOMY {}", if on { "on" } else { "off" });
+            let _ = std::io::stdout().flush();
+        }));
         policy.on_session = Some(Arc::new(|fp: Option<&str>| {
             match fp {
                 Some(f) => println!("SESSION {f}"),

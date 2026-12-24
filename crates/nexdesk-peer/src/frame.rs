@@ -92,3 +92,52 @@ mod tests {
         assert_eq!(&e[..8], &cur[(w + 1) * 4..(w + 1) * 4 + 8]);
     }
 }
+
+/// Slow-connection picture: BGRX turned into 16 shades of grey in place. Far fewer distinct values
+/// (and no colour noise) make the tile diff smaller and LZ4 several times more effective; text and
+/// window edges stay readable.
+pub fn economize(bgrx: &mut [u8]) {
+    for p in bgrx.chunks_exact_mut(4) {
+        // integer Rec. 601 luma: 0.299 R + 0.587 G + 0.114 B
+        let y = (u32::from(p[2]) * 77 + u32::from(p[1]) * 150 + u32::from(p[0]) * 29) >> 8;
+        let v = ((y >> 4) * 17) as u8;
+        p.copy_from_slice(&[v, v, v, 0]);
+    }
+}
+
+#[cfg(test)]
+mod economy_tests {
+    use super::*;
+
+    #[test]
+    fn grey_picture_compresses_much_better_and_keeps_contrast() {
+        // a photo-like gradient with colour noise, 256 x 128
+        let (w, h) = (256usize, 128usize);
+        let mut seed = 7u32;
+        let mut px = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let n = (seed >> 24) as u8 & 7;
+                px.extend_from_slice(&[
+                    (x as u8).wrapping_add(n),
+                    (y as u8 * 2).wrapping_add(n),
+                    200 - n,
+                    0,
+                ]);
+            }
+        }
+        let full = crate::wire::pack_pixels(&px).len();
+        let mut eco = px.clone();
+        economize(&mut eco);
+        let small = crate::wire::pack_pixels(&eco).len();
+        assert!(small * 3 < full, "economy {small} bytes vs {full}");
+        let mut bw = vec![255, 255, 255, 0, 0, 0, 0, 0];
+        economize(&mut bw);
+        assert_eq!(
+            bw,
+            vec![255, 255, 255, 0, 0, 0, 0, 0],
+            "black and white stay"
+        );
+    }
+}

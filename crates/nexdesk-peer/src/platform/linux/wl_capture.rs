@@ -18,9 +18,18 @@ pub struct WlCapture {
     prev: Vec<u8>,
     last_seq: u64,
     last_grab: Instant,
+    /// Send the slow-connection (grey) picture.
+    economy: bool,
 }
 
 impl WlCapture {
+    pub(super) fn set_economy(&mut self, on: bool) {
+        if on != self.economy {
+            self.economy = on;
+            self.prev.clear(); // repaint everything in the new mode
+        }
+    }
+
     pub(super) fn new(wl: Arc<super::wayland::Wl>) -> Result<Self, PeerError> {
         let (w, h) = wl
             .wait_first_frame(Duration::from_secs(15))
@@ -35,6 +44,7 @@ impl WlCapture {
             prev: Vec::new(),
             last_seq: 0,
             last_grab: Instant::now(),
+            economy: false,
         })
     }
 
@@ -56,9 +66,12 @@ impl WlCapture {
         if w != u32::from(self.w) || h != u32::from(self.h) {
             return Err(cap("the screen size changed"));
         }
-        let Some((_, _, cur)) = self.wl.grab() else {
+        let Some((_, _, mut cur)) = self.wl.grab() else {
             return Ok(Vec::new());
         };
+        if self.economy {
+            crate::frame::economize(&mut cur);
+        }
         self.last_seq = seq;
         self.last_grab = Instant::now();
         let (w, h) = (self.w as usize, self.h as usize);

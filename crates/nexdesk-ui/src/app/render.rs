@@ -422,7 +422,7 @@ impl Render for NexDeskApp {
                 .map(|v| v.eq_ignore_ascii_case("wayland"))
                 .unwrap_or(false);
             main = main.child(crate::screens::remote::consent_dialog(
-                nexdesk_peer::shield::consent_warnings(times, relay),
+                nexdesk_peer::shield::consent_warnings(times, relay, self.agent_helper.as_deref()),
                 vec![
                     "A computer wants to see this screen".to_string() + if self.share_view_only { " (view only)." } else { " and control it." },
                     "Its fingerprint:".into(),
@@ -447,14 +447,37 @@ impl Render for NexDeskApp {
         if let Some(fp) = self.agent_session.clone() {
             main = main.child(crate::screens::remote::controlled_banner(
                 &fp,
-                cx.listener(|this, _e, _w, cx| {
-                    this.end_agent_session(false);
-                    cx.notify();
-                }),
-                cx.listener(|this, _e, _w, cx| {
-                    this.end_agent_session(true);
-                    cx.notify();
-                }),
+                self.session_helper.as_deref(),
+                self.helper_name.clone(),
+                cx,
+            ));
+        }
+        if self.help_open {
+            // the ID (through the relay, from anywhere) or this computer's address (same network)
+            let relay_set = !self.relay_input.read(cx).value().trim().is_empty();
+            let (code, note) = match (&self.agent_id, relay_set) {
+                (Some(id), _) => (
+                    Some(format!("{} {} {}", &id[..3], &id[3..6], &id[6..])),
+                    "This is your computer's number. They type it into NexDesk under Remote Control."
+                        .to_string(),
+                ),
+                (None, true) => (None, "Getting your number from the relay server…".to_string()),
+                (None, false) => match nexdesk_peer::local::lan_address() {
+                    Some(ip) => (
+                        Some(ip.to_string()),
+                        "This is your computer's address. It works for a helper on the same network (same Wi-Fi or office). For help over the internet, set a relay server under Remote Control first.".to_string(),
+                    ),
+                    None => (
+                        None,
+                        "This computer is not on a network. Connect to the internet or set a relay server under Remote Control.".to_string(),
+                    ),
+                },
+            };
+            main = main.child(crate::screens::remote::help_dialog(
+                code,
+                note,
+                self.agent_fp.clone(),
+                cx,
             ));
         }
         if let Some((name, host, found)) = &self.sec_check {

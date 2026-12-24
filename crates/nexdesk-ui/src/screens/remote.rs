@@ -399,21 +399,18 @@ pub fn remote_view(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted())
-                            .child(match fingerprint.as_deref() {
-                                Some(fp) => format!(
+                    .child(div().text_sm().text_color(muted()).child(
+                        match fingerprint.as_deref() {
+                            Some(fp) => format!(
                                     "Fingerprint: {}…",
                                     fp.trim_start_matches("SHA256:")
                                         .chars()
                                         .take(17)
                                         .collect::<String>()
                                 ),
-                                None => "Start sharing to get an ID".to_string(),
-                            }),
-                    )
+                            None => "Start sharing to get an ID".to_string(),
+                        },
+                    ))
                     .child(
                         div()
                             .id("new-id")
@@ -448,6 +445,14 @@ pub fn remote_view(
                 .on_click(cx.listener(|this, _e, _w, cx| {
                     this.toggle_agent(cx);
                 })),
+            )
+            // one button for someone who just wants help: starts sharing and shows what to read out
+            .child(
+                Button::new("remote-help", "Help me: show my code")
+                    .variant(Variant::Warn)
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        this.help_me(cx);
+                    })),
             );
 
     // ---- Quick connect endpoints
@@ -576,8 +581,8 @@ pub fn consent_dialog(
                 .gap_2()
                 .text_sm()
                 .text_color(warn())
-                .child(ico("shield", 14., warn()))
-                .child(div().flex_1().child(w)),
+                .child(div().flex_none().child(ico("shield", 14., warn())))
+                .child(div().flex_1().min_w(px(0.)).child(w)),
         );
     }
     let mut body = div().flex().flex_col().gap_2();
@@ -615,23 +620,32 @@ pub fn consent_dialog(
 }
 
 /// Red bar across the top while a viewer controls this computer, with a way out that is always one
-/// click away: end the session, or end it and never let that computer in again.
+/// click away: end the session, or end it and never let that computer in again. A viewer that is
+/// not a saved helper yet can be saved as one under a name ("Dad"), for the next consent question.
 pub fn controlled_banner(
     fingerprint: &str,
-    on_end: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_block: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    helper: Option<&str>,
+    helper_name: Entity<TextInput>,
+    cx: &mut Context<NexDeskApp>,
 ) -> impl IntoElement {
     let short: String = fingerprint
         .trim_start_matches("SHA256:")
         .chars()
         .take(8)
         .collect();
-    div()
+    let who = match helper {
+        Some(name) => format!("{name} is controlling this computer."),
+        None => format!(
+            "Another computer ({short}…) is controlling this one. If you did not expect this, press Stop and block."
+        ),
+    };
+    let mut bar = div()
         .absolute()
         .top_0()
         .left_0()
         .right_0()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_3()
         .px_4()
@@ -639,20 +653,120 @@ pub fn controlled_banner(
         .bg(danger_soft())
         .border_b_1()
         .border_color(danger())
-        .child(ico("shield", 14., danger()))
+        .child(div().flex_none().child(ico("shield", 14., danger())))
         .child(
             div()
                 .flex_1()
+                .min_w(px(240.))
                 .text_sm()
                 .text_color(danger())
-                .child(format!(
-                    "Another computer ({short}…) is controlling this one. If you did not expect this, press Stop and block."
+                .child(who),
+        );
+    if helper.is_none() {
+        bar = bar.child(
+            div()
+                .flex_none()
+                .w(px(300.))
+                .flex()
+                .gap_2()
+                .child(field(helper_name, cx))
+                .child(
+                    Button::new("ctl-helper", "Save as helper").on_click(cx.listener(
+                        |this, _e, _w, cx| {
+                            this.save_helper(cx);
+                        },
+                    )),
+                ),
+        );
+    }
+    bar.child(
+        Button::new("ctl-end", "End session").on_click(cx.listener(|this, _e, _w, cx| {
+            this.end_agent_session(false);
+            cx.notify();
+        })),
+    )
+    .child(
+        Button::new("ctl-block", "Stop and block")
+            .variant(Variant::Danger)
+            .on_click(cx.listener(|this, _e, _w, cx| {
+                this.end_agent_session(true);
+                cx.notify();
+            })),
+    )
+}
+
+/// "Help me": what to read out to the helper over the phone. `code` is the ID grouped in threes, or
+/// this computer's address on the local network; `None` while it is not known yet.
+pub fn help_dialog(
+    code: Option<String>,
+    note: String,
+    fingerprint: Option<String>,
+    cx: &mut Context<NexDeskApp>,
+) -> impl IntoElement {
+    let mut card = modal_card(520., elevated(), 16.)
+        .child(
+            div()
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Get help from someone you trust"),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(muted())
+                .child("Call your helper and read them this:"),
+        )
+        .child(
+            div()
+                .py_3()
+                .flex()
+                .justify_center()
+                .text_3xl()
+                .font_weight(FontWeight::BOLD)
+                .font_family("Monospace")
+                .text_color(text())
+                .child(code.unwrap_or_else(|| "…".into())),
+        )
+        .child(div().text_sm().text_color(muted()).child(note));
+    if let Some(fp) = fingerprint {
+        card = card.child(div().text_xs().text_color(muted()).child(format!(
+            "If they ask for the fingerprint, it starts with {}.",
+            fp.trim_start_matches("SHA256:").chars().take(8).collect::<String>()
+        )));
+    }
+    card = card
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .p_3()
+                .rounded(px(10.))
+                .bg(warn_soft())
+                .text_sm()
+                .text_color(warn())
+                .child(div().flex_none().child(ico("shield", 14., warn())))
+                .child(div().flex_1().min_w(px(0.)).child(
+                    "You will be asked before anyone can see your screen. Only allow people you called yourself.",
                 )),
         )
-        .child(Button::new("ctl-end", "End session").on_click(on_end))
         .child(
-            Button::new("ctl-block", "Stop and block")
-                .variant(Variant::Danger)
-                .on_click(on_block),
-        )
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("help-stop", "Stop sharing").on_click(cx.listener(
+                        |this, _e, _w, cx| {
+                            this.stop_help(cx);
+                        },
+                    )),
+                )
+                .child(Button::new("help-done", "Done").primary().on_click(cx.listener(
+                    |this, _e, _w, cx| {
+                        this.help_open = false;
+                        cx.notify();
+                    },
+                ))),
+        );
+    modal_overlay(card)
 }

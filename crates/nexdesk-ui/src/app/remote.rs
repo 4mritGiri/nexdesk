@@ -68,6 +68,8 @@ impl NexDeskApp {
                     AgentEvent::Relay(t) => self.relay_status = t,
                     AgentEvent::Risk(times, relay) => self.agent_risk = Some((times, relay)),
                     AgentEvent::Request(f) => {
+                        self.agent_helper = nexdesk_peer::store::default_dir()
+                            .and_then(|d| nexdesk_peer::shield::load_helpers(&d).remove(&f));
                         self.agent_request = Some(f);
                         self.agent_request_at = Some(std::time::Instant::now());
                         self.nav.screen = Screen::Remote; // make sure the person sees the question
@@ -75,6 +77,8 @@ impl NexDeskApp {
                         crate::instance::raise(); // and that this window is in front
                     }
                     AgentEvent::Session(f) => {
+                        self.session_helper = nexdesk_peer::store::default_dir()
+                            .and_then(|d| nexdesk_peer::shield::load_helpers(&d).remove(&f));
                         self.agent_session = Some(f);
                         nexdesk_core::logs::console(
                             LogLevel::Info,
@@ -83,6 +87,14 @@ impl NexDeskApp {
                         );
                     }
                     AgentEvent::SessionEnd => self.agent_session = None,
+                    AgentEvent::Economy(on) => {
+                        self.remote_msg = if on {
+                            "The connection is slow: the other person sees a simpler grey picture so it keeps up."
+                        } else {
+                            "The connection is fast again: full colour is back."
+                        }
+                        .into();
+                    }
                     AgentEvent::Ended(_, blocked) => {
                         self.remote_msg = if blocked {
                             "Session ended and that computer is blocked: it can never connect again."
@@ -384,6 +396,7 @@ impl NexDeskApp {
         }
         self.agent_request = None;
         self.agent_risk = None;
+        self.agent_helper = None;
         self.agent_request_at = None;
     }
 
@@ -395,6 +408,51 @@ impl NexDeskApp {
             (true, Some(t)) => STRANGER_WAIT.saturating_sub(t.elapsed().as_secs()),
             _ => 0,
         }
+    }
+
+    /// "Help me": start sharing (if it is not running) and show what to read out to the helper.
+    pub fn help_me(&mut self, cx: &mut Context<Self>) {
+        if self.agent.is_none() {
+            self.toggle_agent(cx);
+        }
+        self.help_open = self.agent.is_some();
+        self.nav.screen = Screen::Remote;
+        cx.notify();
+    }
+
+    /// Close the "Help me" dialog and stop sharing.
+    pub fn stop_help(&mut self, cx: &mut Context<Self>) {
+        self.help_open = false;
+        if self.agent.is_some() {
+            self.toggle_agent(cx);
+        }
+        cx.notify();
+    }
+
+    /// Remember the viewer that is connected now as a helper, under the typed name.
+    pub fn save_helper(&mut self, cx: &mut Context<Self>) {
+        let Some(fp) = self.agent_session.clone() else {
+            return;
+        };
+        let name = nexdesk_peer::shield::clean_helper_name(&self.helper_name.read(cx).value());
+        if name.is_empty() {
+            self.remote_msg = "Type a name for this helper first, for example Dad.".into();
+            return;
+        }
+        let saved = nexdesk_peer::store::default_dir()
+            .ok_or_else(|| "Cannot find the config directory.".to_string())
+            .and_then(|d| {
+                nexdesk_peer::shield::save_helper(&d, &fp, &name).map_err(|e| e.to_string())
+            });
+        self.remote_msg = match saved {
+            Ok(()) => {
+                self.session_helper = Some(name.clone());
+                format!("Saved. Next time the question will say it is {name}.")
+            }
+            Err(e) => format!("Could not save the helper: {e}"),
+        };
+        self.helper_name.update(cx, |i, cx| i.set_value("", cx));
+        cx.notify();
     }
 
     /// End the session of the viewer controlling this computer; `block` refuses it from now on.

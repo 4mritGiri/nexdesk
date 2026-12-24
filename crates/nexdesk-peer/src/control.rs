@@ -137,6 +137,8 @@ pub enum AgentEvent {
     SessionEnd,
     /// `Agent::end_session` ended the session with this viewer (`true`: and blocked it).
     Ended(String, bool),
+    /// The slow-connection picture switched on (`true`) or off.
+    Economy(bool),
     /// The connected viewer wants to send files: (file count, bytes, first name). Answer with `answer_files`.
     Files(u32, u64, String),
     /// A chat line from the viewer.
@@ -242,6 +244,9 @@ impl Agent {
                         }
                     }
                     _ if line == "SESSION-END" => AgentEvent::SessionEnd,
+                    Some(("ECONOMY", v)) if v == "on" || v == "off" => {
+                        AgentEvent::Economy(v == "on")
+                    }
                     _ => continue,
                 };
                 if tx.send(ev).is_err() {

@@ -37,6 +37,9 @@ impl Capture {
     pub fn set_shield(&mut self, _shield: Option<crate::shield::Shield>) {
         match *self {}
     }
+    pub fn set_economy(&mut self, _on: bool) {
+        match *self {}
+    }
     pub fn cursor(&mut self) -> Option<Msg> {
         match *self {}
     }

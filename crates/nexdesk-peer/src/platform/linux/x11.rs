@@ -140,6 +140,8 @@ pub struct XCapture {
     /// Windows hidden from the viewer, and where they were at the last scan (root coordinates).
     shield: Option<Shield>,
     masked: Vec<(i32, i32, i32, i32)>,
+    /// Send the slow-connection (grey) picture.
+    economy: bool,
 }
 
 /// Grey stripes, so a hidden window is visibly hidden rather than looking broken.
@@ -353,7 +355,15 @@ impl XCapture {
             shm,
             shield: None,
             masked: Vec::new(),
+            economy: false,
         })
+    }
+
+    pub(super) fn set_economy(&mut self, on: bool) {
+        if on != self.economy {
+            self.economy = on;
+            self.prev.clear(); // repaint everything in the new mode
+        }
     }
 
     /// Hide windows whose title matches (`None` shows everything).
@@ -378,6 +388,9 @@ impl XCapture {
             paint_masks(&mut buf, area, &self.masked);
             paint_masks(&mut buf, area, &now);
             self.masked = now;
+        }
+        if self.economy {
+            crate::frame::economize(&mut buf);
         }
         Ok(buf)
     }

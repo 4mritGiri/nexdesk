@@ -232,6 +232,14 @@ pub struct NexDeskApp {
     /// Scam shield, for the question above: times this viewer was allowed before, came by relay,
     /// and when the question appeared (Allow waits a few seconds for a stranger).
     agent_risk: Option<(u32, bool)>,
+    /// The asking viewer's name when it is a saved helper.
+    agent_helper: Option<String>,
+    /// The connected viewer's name when it is a saved helper.
+    session_helper: Option<String>,
+    /// "Help me" dialog open: the code to read out to a helper.
+    pub help_open: bool,
+    /// Name typed for "Save as helper" on the bar shown while someone is connected.
+    pub helper_name: Entity<TextInput>,
     agent_request_at: Option<std::time::Instant>,
     /// The viewer controlling this computer right now.
     agent_session: Option<String>,
@@ -467,6 +475,10 @@ impl NexDeskApp {
             pending_relay: None,
             agent_request: None,
             agent_risk: None,
+            agent_helper: None,
+            session_helper: None,
+            help_open: false,
+            helper_name: make_input(cx, "Name, e.g. Dad", ""),
             agent_request_at: None,
             agent_session: None,
             files_request: None,
@@ -775,6 +787,7 @@ impl NexDeskApp {
             ("act-client", "Add Custom Client", "Action"),
             ("act-scan", "Scan Local Network for RDP", "Action"),
             ("act-vault", "Lock / Unlock Keychain Vault", "Action"),
+            ("act-help", "Help me: show my code to a helper", "Action"),
         ]
     }
 
@@ -803,6 +816,7 @@ impl NexDeskApp {
                 self.navigate(Screen::Devices, cx);
                 self.scan = Some(nexdesk_core::discover::Scan::start());
             }
+            "act-help" => self.help_me(cx),
             "act-vault" => {
                 if self.vault.is_some() {
                     self.lock_vault(cx);

@@ -104,6 +104,15 @@ impl Capture {
         }
     }
 
+    /// Slow-connection picture on or off; the next update repaints the whole screen in the new mode.
+    pub fn set_economy(&mut self, on: bool) {
+        match self {
+            Capture::X(c) => c.set_economy(on),
+            #[cfg(feature = "wayland")]
+            Capture::W(c) => c.set_economy(on),
+        }
+    }
+
     pub fn region(&self) -> (i16, i16, u16, u16) {
         match self {
             Capture::X(c) => (c.ox, c.oy, c.w, c.h),

@@ -1,0 +1,18 @@
+# Help me: one command starts sharing and shows what to read out to the helper (no relay set here,
+# so this computer's address on the local network), with the reminder to allow only people you called.
+wait-window
+wait 1000
+key ctrl+k
+expect-change 1500
+settle
+type help me
+key Return
+expect-change 3000
+wait 1500
+settle
+shot 01-help-dialog
+# Stop sharing closes the dialog and the page shows sharing stopped
+click 677 548
+expect-change 2000
+settle
+shot 02-stopped
