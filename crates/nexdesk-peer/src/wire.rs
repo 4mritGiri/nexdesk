@@ -5,6 +5,8 @@ use crate::PeerError;
 pub const MAX_DIM: u16 = 16384;
 /// Largest clipboard text accepted, in bytes.
 pub const MAX_CLIP: usize = 1024 * 1024;
+/// Largest clipboard image accepted, in bytes of PNG.
+pub const MAX_CLIP_IMAGE: usize = 8 * 1024 * 1024;
 /// Largest cursor image edge accepted.
 pub const MAX_CURSOR: u16 = 256;
 /// Longest chat message accepted, in bytes.
@@ -138,6 +140,9 @@ pub enum Msg {
     },
     /// Clipboard text (UTF-8, at most `MAX_CLIP` bytes). Never logged.
     Clip(String),
+    /// Clipboard image as PNG (at most `MAX_CLIP_IMAGE` bytes). The receiver decodes and re-encodes
+    /// it before anything local sees it. Never logged.
+    ClipImage(Vec<u8>),
     Ping(u64),
     Pong(u64),
     /// agent -> viewer: every tile of one screen update has been sent (the number counts up).
@@ -154,6 +159,7 @@ const T_CURSOR: u8 = 4;
 const T_MONITORS: u8 = 5;
 const T_SELECT: u8 = 0x14;
 const T_CLIP: u8 = 0x30;
+const T_CLIP_IMAGE: u8 = 0x31;
 const T_MOVE: u8 = 0x10;
 const T_BUTTON: u8 = 0x11;
 const T_WHEEL: u8 = 0x12;
@@ -229,6 +235,10 @@ impl Msg {
             Msg::Clip(t) => {
                 v.push(T_CLIP);
                 v.extend_from_slice(t.as_bytes());
+            }
+            Msg::ClipImage(png) => {
+                v.push(T_CLIP_IMAGE);
+                v.extend_from_slice(png);
             }
             Msg::MouseMove { x, y } => {
                 v.push(T_MOVE);
@@ -443,6 +453,12 @@ impl Msg {
                 Msg::Clip(
                     String::from_utf8(rest.to_vec()).map_err(|_| bad("clipboard is not UTF-8"))?,
                 )
+            }
+            T_CLIP_IMAGE => {
+                if rest.is_empty() || rest.len() > MAX_CLIP_IMAGE {
+                    return Err(bad("clipboard image empty or too large"));
+                }
+                Msg::ClipImage(rest.to_vec())
             }
             T_MOVE => {
                 exact(4)?;
@@ -661,6 +677,7 @@ mod tests {
         });
         rt(Msg::SelectMonitor(2));
         rt(Msg::Clip("héllo\nworld".into()));
+        rt(Msg::ClipImage(b"\x89PNG...".to_vec()));
         rt(Msg::Ping(u64::MAX));
         rt(Msg::Pong(1));
         rt(Msg::FrameEnd(7));
@@ -752,6 +769,10 @@ mod tests {
         let mut big = vec![T_CLIP];
         big.resize(1 + MAX_CLIP + 1, b'a');
         assert!(Msg::decode(&big).is_err(), "clipboard size cap");
+        assert!(Msg::decode(&[T_CLIP_IMAGE]).is_err(), "empty image");
+        let mut big = vec![T_CLIP_IMAGE];
+        big.resize(1 + MAX_CLIP_IMAGE + 1, 0);
+        assert!(Msg::decode(&big).is_err(), "image size cap");
         assert!(
             Msg::decode(&[T_CURSOR, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(),
             "zero cursor"

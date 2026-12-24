@@ -232,6 +232,11 @@ fn session_loop(mut rd: Reader, writer: &mut Writer, policy: &Policy) -> Result<
                             c.set_remote(t);
                         }
                     }
+                    Ok(Msg::ClipImage(png)) => {
+                        if let Some(c) = &clip {
+                            c.set_remote_image(png);
+                        }
+                    }
                     Ok(Msg::Chat(t)) => {
                         if let Some(f) = &on_chat {
                             f(&t);

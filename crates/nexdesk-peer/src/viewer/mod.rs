@@ -840,6 +840,11 @@ impl ApplicationHandler<Ev> for App {
                     c.set_remote(t);
                 }
             }
+            Ev::Msg(Msg::ClipImage(png)) => {
+                if let Some(c) = &self.clip {
+                    c.set_remote_image(png);
+                }
+            }
             Ev::Msg(Msg::Cursor {
                 hot_x,
                 hot_y,

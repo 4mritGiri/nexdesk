@@ -134,7 +134,7 @@ Architecture and rules: `docs/REMOTE.md`. RDP stays the way to reach Windows Pro
 | Privacy mode, block remote input | Hard | **Planned P5d** | |
 | Audio | Medium | **Planned P5b** | Opus |
 | File transfer (queue, resume) | Medium | **Partial** | NexDesk-to-NexDesk upload by drag and drop, consent + safe saving; download, file manager and resume planned |
-| Clipboard text/images/files | Easy | **Text done (P5a prototype)**, images/files planned | text via `nexdesk-clipboard` X11 transport |
+| Clipboard text/images/files | Easy | **Text and images done (P5a prototype)**, files planned | via the `nexdesk-clipboard` X11 transport (arboard on Windows/macOS); pictures travel as PNG and are decoded and re-encoded with size limits before the local clipboard gets them |
 | Chat | Easy | **Done** (NexDesk peer sessions) | viewer overlay and manager card |
 | TCP tunnelling | Medium | **Planned P5b** | off by default |
 | Multi-monitor, custom resolution | Medium | **Monitor switching done (prototype)**, custom resolution planned | RandR monitor list, one monitor shown at a time |

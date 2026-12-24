@@ -28,7 +28,7 @@ Open **Remote Control** in the sidebar.
 * The agent and viewer binaries are looked up next to the manager, then on `PATH` (the .deb installs them together).
 
 ## Clipboard and cursor
-* Text clipboard is synchronised both ways (UTF-8, at most 1 MiB per copy) through the same encrypted channel. It is off for view-only sessions, `--no-clipboard` disables it on either side, and clipboard contents are never logged. Images and files are not synchronised yet.
+* Text clipboard is synchronised both ways (UTF-8, at most 1 MiB per copy) through the same encrypted channel. It is off for view-only sessions, `--no-clipboard` disables it on either side, and clipboard contents are never logged. Pictures are synchronised the same way as PNG (at most 8 MiB, 8192x8192 pixels): the receiving side decodes the PNG with size limits and puts a freshly encoded copy on its clipboard, so bytes from the other computer never reach a local app directly. Text wins when a copy offers both. Both computers need this version for pictures: an older peer ends the session when it receives one. Files are not synchronised through the clipboard yet (use upload).
 * The agent sends the real pointer image (XFixes), and the viewer shows it as its cursor over the remote screen.
 
 ## Viewer window
@@ -69,10 +69,10 @@ Speed: the agent uses XDamage, so a screen that does not change costs almost not
 * Not yet: downloading from the remote computer, a file manager, resume.
 
 ## Tests
-`xvfb-run -a cargo test -p nexdesk-peer` starts a real X server and checks: the screen arrives pixel-exact, later changes arrive, mouse moves the real pointer, an unapproved viewer receives nothing, a wrong pin aborts the handshake, view-only blocks input, clipboard text both ways, the pointer image, the manager flow (probe, `--trust`, consent over stdin/stdout, deny ends the viewer), a screen resize that keeps the session, two monitors with switching and pointer mapping, an idle screen that stops producing tiles, toolbar layout and hit tests, a viewer that survives an agent restart, a folder upload with decline, no-overwrite and hostile-path refusal plus chat both ways, plus unit tests for diffing, tile bounds and hostile messages.
+`xvfb-run -a cargo test -p nexdesk-peer` starts a real X server and checks: the screen arrives pixel-exact, later changes arrive, mouse moves the real pointer, an unapproved viewer receives nothing, a wrong pin aborts the handshake, view-only blocks input, clipboard text both ways, clipboard pictures both ways on X11 (with garbage refused and no echo), the pointer image, the manager flow (probe, `--trust`, consent over stdin/stdout, deny ends the viewer), a screen resize that keeps the session, two monitors with switching and pointer mapping, an idle screen that stops producing tiles, toolbar layout and hit tests, a viewer that survives an agent restart, a folder upload with decline, no-overwrite and hostile-path refusal plus chat both ways, plus unit tests for diffing, tile bounds and hostile messages.
 
 ## Not done yet
-Windows/macOS host, image/file clipboard, file download and a file manager, audio, a GUI viewer inside the manager window (the viewer is still its own window), encrypted identity storage, rate limiting beyond the delay, fuzzing.
+Windows/macOS host, file clipboard, file download and a file manager, audio, a GUI viewer inside the manager window (the viewer is still its own window), encrypted identity storage, rate limiting beyond the delay, fuzzing.
 
 ## Wayland host
 
