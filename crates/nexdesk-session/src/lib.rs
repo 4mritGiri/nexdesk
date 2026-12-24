@@ -211,6 +211,44 @@ fn raise_window(_pid: u32) -> Result<(), String> {
     Err("Raising a session window is not supported on this platform.".into())
 }
 
+/// A session counts as interrupted (offered again at the next start) when its engine was killed by a
+/// signal (shutdown, logout) or ended with an error after running a while. A clean exit, or a failure
+/// within the first 30 s (wrong password, host down), is not offered again.
+fn interrupted(status: &std::process::ExitStatus, ran: Duration) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if status.signal().is_some() {
+            return true;
+        }
+    }
+    !status.success() && ran >= Duration::from_secs(30)
+}
+
+/// True while `pid` is a running NexDesk session engine (used to skip sessions that outlived the
+/// manager when offering to reopen interrupted ones).
+pub fn engine_alive(pid: u32, engine_path: &std::path::Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let want = engine_path.file_name();
+        std::fs::read_link(format!("/proc/{pid}/exe"))
+            .map(|exe| {
+                // a replaced binary shows up as "nexdesk-rdp (deleted)"
+                let name = exe.file_name().map(|n| n.to_string_lossy().into_owned());
+                match (name, want) {
+                    (Some(n), Some(w)) => n.starts_with(&*w.to_string_lossy()),
+                    _ => false,
+                }
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pid, engine_path);
+        false
+    }
+}
+
 #[derive(Debug)]
 pub struct Session {
     pub id: u64,
@@ -435,6 +473,8 @@ impl SessionManager {
                     &format!("engine pid {}", child.id()),
                 );
                 session.started_wall = Some(Instant::now());
+                // offered again at the next start if NexDesk is cut off while this runs
+                nexdesk_core::resume::add(child.id(), &profile.name);
                 session.child = Some(child);
                 self.metrics
                     .started
@@ -473,6 +513,7 @@ impl SessionManager {
         let s = g.sessions.remove(&id).ok_or(SessionError::NotFound(id))?;
         let mut s = s;
         if let Some(mut c) = s.child.take() {
+            nexdesk_core::resume::remove(c.id());
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -502,6 +543,10 @@ impl SessionManager {
                     Ok(Some(status)) => {
                         s.state = SessionState::Disconnected;
                         let ok = status.success();
+                        let ran = s.started_wall.map(|t| t.elapsed()).unwrap_or_default();
+                        if !interrupted(&status, ran) {
+                            nexdesk_core::resume::remove(child.id());
+                        }
                         nexdesk_core::logs::connection(
                             if ok {
                                 nexdesk_core::logs::Level::Info
@@ -583,6 +628,67 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg(unix)]
+    #[test]
+    fn a_running_session_is_remembered_until_it_is_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        // same data directory as the other tests here (they set the same variable)
+        let dir = std::env::temp_dir().join(format!("nexdesk-sess-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("XDG_DATA_HOME", &dir);
+        let engine = dir.join("long-engine.sh");
+        std::fs::write(&engine, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let m = SessionManager::new(engine);
+        let p = Profile {
+            name: "Lab".into(),
+            host: "10.0.0.6".into(),
+            user: "ann".into(),
+            ..Profile::default()
+        };
+        let (id, _) = m.start(p, Secret::new("pw".to_string())).unwrap();
+        let file = dir.join("nexdesk/open-sessions");
+        let open = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(open.contains("\tLab"), "{open:?}");
+        assert!(
+            !open.contains("10.0.0.6") && !open.contains("pw"),
+            "names only"
+        );
+        m.disconnect(id).unwrap();
+        let open = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(
+            !open.contains("\tLab"),
+            "closed from the manager: not offered"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_cut_off_sessions_are_offered_again() {
+        use std::os::unix::process::ExitStatusExt;
+        let long = Duration::from_secs(600);
+        let short = Duration::from_secs(3);
+        let clean = std::process::ExitStatus::from_raw(0);
+        let error = std::process::ExitStatus::from_raw(1 << 8);
+        let killed = std::process::ExitStatus::from_raw(15); // SIGTERM at shutdown
+        assert!(!interrupted(&clean, long), "closed by the user");
+        assert!(interrupted(&killed, short), "shutdown or logout");
+        assert!(interrupted(&error, long), "dropped after running a while");
+        assert!(!interrupted(&error, short), "wrong password or host down");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_running_engine_is_recognised_by_its_binary_name() {
+        let me = std::env::current_exe().unwrap();
+        assert!(engine_alive(std::process::id(), &me));
+        assert!(!engine_alive(
+            std::process::id(),
+            std::path::Path::new("/usr/bin/nexdesk-rdp")
+        ));
+        assert!(!engine_alive(u32::MAX - 7, &me), "no such process");
+    }
+
     #[test]
     fn engine_output_and_exit_reach_the_logs() {
         use std::os::unix::fs::PermissionsExt;
@@ -613,6 +719,11 @@ mod tests {
             }
         }
         std::thread::sleep(Duration::from_millis(300)); // stderr reader thread
+        let open = std::fs::read_to_string(dir.join("nexdesk/open-sessions")).unwrap_or_default();
+        assert!(
+            !open.contains("\tBank"),
+            "a session that failed at once is not offered again"
+        );
         let conn = nexdesk_core::logs::read_tail(nexdesk_core::logs::Kind::Connection, 10);
         let events: Vec<&str> = conn.iter().map(|e| e.fields[0].as_str()).collect();
         assert!(

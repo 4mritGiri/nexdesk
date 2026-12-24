@@ -55,19 +55,27 @@ impl Render for NexDeskApp {
             card_menu_at: self.card_menu_at,
         };
         let content = match self.nav.screen {
-            Screen::Connections => connection_view(
-                &profiles,
-                self.selected_profile,
-                &filter,
-                self.conn_filter,
-                self.card_menu,
-                self.grid_view,
-                has_saved_pw,
-                online_count,
-                &conn_extras,
-                cx,
-            )
-            .into_any_element(),
+            Screen::Connections => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(crate::screens::connections::resume_banner(
+                    &self.resume_offer,
+                    cx,
+                ))
+                .child(connection_view(
+                    &profiles,
+                    self.selected_profile,
+                    &filter,
+                    self.conn_filter,
+                    self.card_menu,
+                    self.grid_view,
+                    has_saved_pw,
+                    online_count,
+                    &conn_extras,
+                    cx,
+                ))
+                .into_any_element(),
 
             Screen::Sessions => session_view(
                 sessions,
@@ -1096,12 +1104,45 @@ pub(super) fn command_palette_modal(
         .overflow_y_scroll();
     let mut count = 0usize;
 
-    // 1. Dynamic "Connect to <Host>" rows from saved profiles
-    for (idx, p) in profiles.iter().enumerate() {
+    // 1. Dynamic "Connect to <Host>" rows from saved profiles, best match first
+    let ranked = nexdesk_core::quick::rank(
+        &q,
+        profiles.iter().map(|p| (p.name.as_str(), p.host.as_str())),
+    );
+    // an address that is not saved: offer to quick-connect to it
+    let typed = input.read(cx).value().trim().to_string();
+    if ranked.is_empty() && nexdesk_core::quick::looks_like_address(&typed) {
+        count += 1;
+        let t = typed.clone();
+        list = list.child(
+            div()
+                .id("cp-quick")
+                .h(px(38.))
+                .px_3()
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .bg(accent_soft())
+                .hover(|s| s.bg(row_hover()))
+                .on_click(cx.listener(move |this, _e, w, cx| {
+                    this.command_palette = false;
+                    this.quick_connect_to(&t, w, cx);
+                }))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(text())
+                        .truncate()
+                        .child(format!("Quick connect to {typed}")),
+                )
+                .child(div().text_xs().text_color(muted()).child("Enter")),
+        );
+    }
+    for idx in ranked {
+        let Some(p) = profiles.get(idx) else { continue };
         let label = format!("Connect to {} ({})", p.name, p.host);
-        if !q.is_empty() && !label.to_lowercase().contains(&q) {
-            continue;
-        }
         let is_first = count == 0;
         count += 1;
         list = list.child(

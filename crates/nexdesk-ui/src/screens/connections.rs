@@ -1317,3 +1317,56 @@ pub fn connection_view(
         )
         .child(body)
 }
+
+/// "Pick up where you left off": the connections that were open when NexDesk was cut off by a
+/// reboot, logout or crash. Nothing is drawn when there are none.
+pub fn resume_banner(names: &[String], cx: &mut Context<NexDeskApp>) -> AnyElement {
+    if names.is_empty() {
+        return div().into_any_element();
+    }
+    let list = match names.len() {
+        1 => format!("\"{}\" was", names[0]),
+        n if n <= 3 => format!("{} were", names.join(", ")),
+        n => format!("{}, and {} more were", names[..2].join(", "), n - 2),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .rounded(px(12.))
+        .bg(accent_soft())
+        .border_1()
+        .border_color(border())
+        .child(div().flex_none().child(ico("refresh-cw", 14., accent())))
+        // the text wraps; the buttons keep their size and stay inside the window
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_sm()
+                .text_color(text())
+                .child(format!(
+                    "Pick up where you left off? {list} open when NexDesk closed unexpectedly."
+                )),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .gap_2()
+                .child(Button::new("resume-no", "Not now").on_click(cx.listener(
+                    |this, _e, _w, cx| {
+                        this.resume_offer.clear();
+                        cx.notify();
+                    },
+                )))
+                .child(
+                    Button::new("resume-yes", "Reopen")
+                        .primary()
+                        .on_click(cx.listener(|this, _e, w, cx| this.resume_sessions(w, cx))),
+                ),
+        )
+        .into_any_element()
+}

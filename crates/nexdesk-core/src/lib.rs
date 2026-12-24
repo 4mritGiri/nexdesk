@@ -15,6 +15,7 @@ pub mod policy;
 pub mod profiles;
 pub mod quick;
 pub mod rdpfile;
+pub mod resume;
 pub mod scale;
 pub mod screenlock;
 pub mod settings;

@@ -227,6 +227,8 @@ pub struct NexDeskApp {
     /// Relay used by the connection attempt in progress (ID connections only).
     pending_relay: Option<String>,
     agent_request: Option<String>,
+    /// Saved connections that were open when NexDesk was last cut off (reboot, logout, crash).
+    pub resume_offer: Vec<String>,
     /// Scam shield, for the question above: times this viewer was allowed before, came by relay,
     /// and when the question appeared (Allow waits a few seconds for a stranger).
     agent_risk: Option<(u32, bool)>,
@@ -477,7 +479,18 @@ impl NexDeskApp {
             remote_mode_open: false,
             viewers: Vec::new(),
             root_focus: cx.focus_handle(),
+            resume_offer: Vec::new(),
         };
+        {
+            let engine = me.state.sessions.engine_path();
+            let names = nexdesk_core::resume::take_interrupted(|pid| {
+                nexdesk_session::engine_alive(pid, &engine)
+            });
+            me.resume_offer = names
+                .into_iter()
+                .filter(|n| me.state.profiles.iter().any(|p| &p.name == n))
+                .collect();
+        }
         if vault_exists {
             me.open_vault_dialog(VaultDlg::Unlock, window, cx);
         } else {
@@ -803,16 +816,28 @@ impl NexDeskApp {
     }
 
     pub fn run_top_palette_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let q = self.palette_input.read(cx).value().trim().to_lowercase();
-        for (i, p) in self.state.profiles.iter().enumerate() {
-            let label = format!("Connect to {} ({})", p.name, p.host);
-            if q.is_empty() || label.to_lowercase().contains(&q) {
-                self.command_palette = false;
-                self.selected_profile = Some(i);
-                self.state.selected = Some(i);
-                self.open_password_dialog(window, cx);
-                return;
-            }
+        let typed = self.palette_input.read(cx).value().trim().to_string();
+        let q = typed.to_lowercase();
+        let best = nexdesk_core::quick::rank(
+            &q,
+            self.state
+                .profiles
+                .iter()
+                .map(|p| (p.name.as_str(), p.host.as_str())),
+        )
+        .first()
+        .copied();
+        if let Some(i) = best {
+            self.command_palette = false;
+            self.selected_profile = Some(i);
+            self.state.selected = Some(i);
+            self.open_password_dialog(window, cx);
+            return;
+        }
+        if nexdesk_core::quick::looks_like_address(&typed) {
+            self.command_palette = false;
+            self.quick_connect_to(&typed, window, cx);
+            return;
         }
         let top = Self::palette_items()
             .iter()

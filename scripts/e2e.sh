@@ -166,6 +166,11 @@ for s in "${SCENARIOS[@]}"; do
     if [ "$s" = tree ]; then
         printf 'Office\tSBL Desktop\nOffice\tMBL Desktop\n' > "$home/.config/nexdesk/addressbooks"
     fi
+    # the resume scenario starts as if NexDesk had been cut off with two sessions open
+    # (engine pids that do not exist)
+    if [ "$s" = resume ]; then
+        printf '4000001\tSBL Desktop\n4000002\tMBL Desktop\n' > "$home/.local/share/nexdesk/open-sessions"
+    fi
     export E2E_HOME="$home"
     rm -rf "${OUT:?}/$s"
     setsid env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \

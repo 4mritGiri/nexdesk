@@ -103,6 +103,51 @@ impl NexDeskApp {
         self.open_password_dialog(window, cx);
     }
 
+    /// Reopen the connections that were open when NexDesk was cut off. Those with a saved password
+    /// connect at once; the first one that needs a password asks for it, the rest are named.
+    pub fn resume_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let names = std::mem::take(&mut self.resume_offer);
+        let mut need_password = Vec::new();
+        let mut started = 0;
+        for name in &names {
+            let Some(p) = self
+                .state
+                .profiles
+                .iter()
+                .find(|p| &p.name == name)
+                .cloned()
+            else {
+                continue;
+            };
+            match self.pw_get(&p.name) {
+                Some(saved) => match self.launch(p, saved, false, cx) {
+                    Ok(_) => started += 1,
+                    Err(e) => {
+                        self.state.status = format!("Could not reopen \"{name}\": {e}");
+                    }
+                },
+                None => need_password.push(name.clone()),
+            }
+        }
+        if let Some(first) = need_password.first().cloned() {
+            self.connect_to_profile(&first, window, cx);
+            if need_password.len() > 1 {
+                let rest = need_password[1..].join(", ");
+                self.state.status = if started > 0 {
+                    format!("Reopened {started}. After this one, also open: {rest}")
+                } else {
+                    format!("After this one, also open: {rest}")
+                };
+            }
+        } else if started > 0 {
+            self.state.status = format!(
+                "Reopened {started} connection{}.",
+                if started == 1 { "" } else { "s" }
+            );
+        }
+        cx.notify();
+    }
+
     pub(super) fn cancel_password_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.password_input.update(cx, |input, cx| {
             input.reset(cx);

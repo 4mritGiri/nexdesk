@@ -1,0 +1,34 @@
+# Resume: sessions cut off last time are offered again; the palette finds a connection from a few letters.
+wait-window
+wait 1500
+settle
+shot 01-offer
+key ctrl+k
+expect-change 1500
+settle
+type ymn
+expect-change 1500
+settle
+shot 02-palette-fuzzy
+key Escape
+expect-change 1500
+settle
+key ctrl+k
+expect-change 1500
+settle
+type admin@10.9.8.7
+expect-change 1500
+settle
+shot 03-palette-quick
+key Escape
+expect-change 1500
+settle
+# Reopen: neither connection has a saved password, so the first one asks for it and the offer is gone
+click 1042 112
+expect-change 3000
+settle
+shot 04-reopen-asks-password
+key Escape
+expect-change 1500
+settle
+shot 05-offer-gone
