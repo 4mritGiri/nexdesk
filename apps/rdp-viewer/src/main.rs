@@ -7,6 +7,7 @@ mod grab;
 mod icons;
 mod ipc;
 mod keymap;
+mod monitors;
 mod session;
 mod shot;
 mod tls;
@@ -39,6 +40,7 @@ OPTIONS:
   --height <N>           desktop height (default 1080)
   --dynamic-resize       resize the remote desktop with the window
   --fullscreen           start full screen
+  --multimon             spread the remote desktop over all monitors (full screen)
   --no-key-capture       do not send Super/Alt+Tab to the remote while full screen
   --no-clipboard         disable clipboard redirection (text, images, files)
   --require-nla          refuse servers without Network Level Authentication (CredSSP)
@@ -81,6 +83,7 @@ struct Args {
     height: Option<u16>,
     dynamic_resize: bool,
     fullscreen: bool,
+    multimon: bool,
     capture_keys: bool,
     clipboard: bool,
     drop_paste: bool,
@@ -117,6 +120,7 @@ fn parse_args() -> Result<Option<Args>> {
         height: None,
         dynamic_resize: false,
         fullscreen: false,
+        multimon: false,
         capture_keys: true,
         clipboard: true,
         drop_paste: true,
@@ -155,6 +159,7 @@ fn parse_args() -> Result<Option<Args>> {
             "--height" => a.height = Some(val("--height")?.parse().context("--height")?),
             "--dynamic-resize" => a.dynamic_resize = true,
             "--fullscreen" => a.fullscreen = true,
+            "--multimon" => a.multimon = true,
             "--no-key-capture" => a.capture_keys = false,
             "--no-clipboard" => a.clipboard = false,
             "--no-drop-paste" => a.drop_paste = false,
@@ -374,6 +379,7 @@ fn main() -> Result<()> {
         height,
         dynamic_resize: args.dynamic_resize || file.get_int("dynamic resolution") == Some(1),
         fullscreen: args.fullscreen || file.get_int("screen mode id") == Some(2),
+        multimon: args.multimon || file.get_int("use multimon") == Some(1),
         capture_keys: args.capture_keys,
         clipboard: args.clipboard && !zero_trust,
         drop_paste: args.drop_paste,
@@ -405,6 +411,7 @@ fn main() -> Result<()> {
         vpn: args.vpn.clone().unwrap_or_default(),
         vpn_down_after: args.vpn_down_after,
         scale_percent: 0,
+        monitors: Vec::new(),
         profile: std::env::var("NEXDESK_PROFILE")
             .ok()
             .filter(|p| !p.trim().is_empty())

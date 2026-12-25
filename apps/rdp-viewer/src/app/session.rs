@@ -104,7 +104,8 @@ impl Session {
         end: Option<Sender<Result<(), String>>>,
     ) -> Self {
         Self {
-            dynamic_resize: spec.dynamic_resize,
+            // a resize would fold a desktop spread over several screens into one
+            dynamic_resize: spec.dynamic_resize && spec.monitors.is_empty(),
             clipboard: started.clip,
             drop_paste: spec.drop_paste,
             log_profile: spec.profile.clone(),

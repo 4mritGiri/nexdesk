@@ -9,7 +9,7 @@ use std::{
 use ironrdp_client::rdp::RdpInputEvent;
 use nexdesk_core::logs::Level;
 use winit::{
-    dpi::{LogicalSize, PhysicalSize},
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::WindowEvent,
     event_loop::ActiveEventLoop,
     window::{Fullscreen, Window, WindowAttributes},
@@ -42,6 +42,14 @@ impl App {
     pub(super) fn open(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::ActiveEventLoopExtWayland;
+            self.wayland = el.is_wayland();
+        }
+        if self.start_fullscreen {
+            self.span = self.multimon_span(el.available_monitors(), el.primary_monitor());
         }
         if let Err(msg) = self.create_window(el) {
             self.failure = Some(msg);
@@ -247,6 +255,19 @@ impl App {
                 self.start_fullscreen
                     .then_some(Fullscreen::Borderless(None)),
             );
+        // All my monitors: one borderless window over every screen instead of full screen
+        // (winit's full screen covers a single screen).
+        let attrs = match &self.span {
+            Some(span) => attrs
+                .with_fullscreen(None)
+                .with_decorations(false)
+                .with_position(PhysicalPosition::new(span.origin.0, span.origin.1))
+                .with_inner_size(PhysicalSize::new(
+                    u32::from(span.width),
+                    u32::from(span.height),
+                )),
+            None => attrs,
+        };
         // Window class / app id: lets the dock match the window to the .desktop entry (name + icon).
         #[cfg(target_os = "linux")]
         let attrs = {

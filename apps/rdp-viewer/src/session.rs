@@ -184,6 +184,26 @@ pub fn start(id: u64, spec: &Spec, proxy: EventLoopProxy<UserEvent>) -> Result<S
     }
     // HiDPI: the desktop is as many pixels as the window shows (sharp); Windows scales its
     // text and controls by the screen's factor so they are not tiny.
+    // All my monitors: the desktop is the rectangle around them (set by the window).
+    if spec.monitors.len() > 1 {
+        use ironrdp_pdu::gcc::{Monitor, MonitorFlags};
+        let monitors = spec
+            .monitors
+            .iter()
+            .map(|m| Monitor {
+                left: m.left,
+                top: m.top,
+                right: m.right,
+                bottom: m.bottom,
+                flags: if m.primary {
+                    MonitorFlags::PRIMARY
+                } else {
+                    MonitorFlags::empty()
+                },
+            })
+            .collect();
+        builder = builder.with_monitor_layout(monitors);
+    }
     if spec.scale_percent > 100 {
         builder = builder.with_desktop_scale_factor(spec.scale_percent);
     }
@@ -431,6 +451,7 @@ mod tests {
             height: 720,
             dynamic_resize: false,
             fullscreen: false,
+            multimon: false,
             capture_keys: true,
             clipboard: true,
             drop_paste: true,
@@ -447,6 +468,7 @@ mod tests {
             vpn: String::new(),
             vpn_down_after: false,
             scale_percent: 0,
+            monitors: Vec::new(),
             profile: "PC".into(),
         }
     }

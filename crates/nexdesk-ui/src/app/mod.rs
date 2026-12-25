@@ -309,6 +309,7 @@ pub struct Editor {
     height: Entity<TextInput>,
     clipboard: bool,
     fullscreen: bool,
+    multimon: bool,
     dynamic_resize: bool,
     require_nla: bool,
     zero_trust: bool,

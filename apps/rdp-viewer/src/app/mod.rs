@@ -115,6 +115,12 @@ pub struct App {
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     proxy: EventLoopProxy<UserEvent>,
     start_fullscreen: bool,
+    /// Full screen means every local screen ("Use all my monitors").
+    multimon: bool,
+    /// The window is spread over all screens (a borderless window, not winit full screen).
+    span: Option<crate::monitors::Span>,
+    /// Wayland does not let a window place itself, so it cannot span screens there.
+    wayland: bool,
     /// Use the system title bar instead of NexDesk's own header bar.
     native_frame: bool,
     /// Capture Super, Alt+Tab etc. while full screen and focused.
@@ -197,7 +203,10 @@ impl App {
             context: None,
             surface: None,
             proxy: options.proxy,
-            start_fullscreen: first.fullscreen,
+            start_fullscreen: first.fullscreen || first.multimon,
+            multimon: first.multimon,
+            span: None,
+            wayland: false,
             native_frame: options.native_frame,
             capture_keys: first.capture_keys,
             focused: false,

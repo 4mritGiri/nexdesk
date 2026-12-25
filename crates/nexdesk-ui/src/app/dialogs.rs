@@ -581,6 +581,19 @@ pub(super) fn editor_dialog(
                                     this.toggle_editor_flag("fullscreen", cx);
                                 })),
                             ))
+                            .child(form_icon_checkbox(
+                                "ed-multimon",
+                                "monitor",
+                                accent(),
+                                "Use all my monitors",
+                                "Spread the remote desktop over every screen of this computer, \
+                                 full screen.",
+                                ed.multimon,
+                                true,
+                                Box::new(cx.listener(|this, _e, _w, cx| {
+                                    this.toggle_editor_flag("multimon", cx);
+                                })),
+                            ))
                             // "Leave on the remote computer" (mstsc audiomode 1) is kept for
                             // imported files but not offered: IronRDP does not send the flag
                             // for it yet, so it would play nowhere; unticking means Off.

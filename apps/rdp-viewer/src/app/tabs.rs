@@ -236,6 +236,13 @@ impl App {
             return s;
         };
         s.scale_percent = scale_percent(w.scale_factor());
+        s.monitors.clear();
+        if let (true, Some(span)) = (spec.multimon, &self.span) {
+            s.width = span.width;
+            s.height = span.height;
+            s.monitors = span.monitors.clone();
+            return s;
+        }
         let (cw, ch) = if w.fullscreen().is_some() || spec.fullscreen {
             match w.current_monitor() {
                 Some(m) => (m.size().width, m.size().height),

@@ -102,6 +102,7 @@ impl NexDeskApp {
             height,
             clipboard: p.clipboard,
             fullscreen: p.fullscreen,
+            multimon: p.multimon,
             dynamic_resize: p.dynamic_resize,
             require_nla: p.require_nla,
             zero_trust: p.zero_trust,
@@ -238,6 +239,7 @@ impl NexDeskApp {
             match flag {
                 "clipboard" => ed.clipboard = !ed.clipboard,
                 "fullscreen" => ed.fullscreen = !ed.fullscreen,
+                "multimon" => ed.multimon = !ed.multimon,
                 "audio" => {
                     use nexdesk_core::profiles::Audio;
                     ed.audio = if ed.audio == Audio::Here { Audio::Off } else { Audio::Here };
@@ -375,6 +377,7 @@ impl NexDeskApp {
             speed: ed.speed,
             pre_command: ed.pre_cmd.read(cx).value().trim().to_string(),
             post_command: ed.post_cmd.read(cx).value().trim().to_string(),
+            multimon: ed.multimon,
             dynamic_resize: ed.dynamic_resize,
             require_nla: ed.require_nla,
             zero_trust: ed.zero_trust,

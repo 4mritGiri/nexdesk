@@ -400,6 +400,9 @@ impl SessionManager {
         if profile.dynamic_resize {
             cmd.arg("--dynamic-resize");
         }
+        if profile.multimon {
+            cmd.arg("--multimon");
+        }
         if profile.color_depth != 0 {
             cmd.arg("--color-depth")
                 .arg(profile.color_depth.to_string());

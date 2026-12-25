@@ -119,6 +119,7 @@ fn named_keysym(name: &str) -> Option<u32> {
         "tab" => 0xff09,
         "backspace" => 0xff08,
         "delete" => 0xffff,
+        "pause" | "break" => 0xff13,
         "space" => 0x20,
         "up" => 0xff52,
         "down" => 0xff54,
@@ -211,7 +212,10 @@ impl Driver {
     }
 
     fn pixels(&self) -> Result<(u16, u16, Vec<u8>)> {
-        let (w, _, _, ww, wh) = self.window()?;
+        let (w, ..) = self.window()?;
+        // the current size: a window can change it (full screen, all monitors and back)
+        let g = self.conn.get_geometry(w)?.reply()?;
+        let (ww, wh) = (g.width, g.height);
         let img = self
             .conn
             .get_image(ImageFormat::Z_PIXMAP, w, 0, 0, ww, wh, !0)?

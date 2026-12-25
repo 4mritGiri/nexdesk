@@ -4,10 +4,15 @@
 use std::time::Instant;
 
 use nexdesk_core::scale::{Actual, Fit, View};
-use winit::window::{Fullscreen, ResizeDirection};
+use winit::{
+    dpi::{PhysicalPosition, PhysicalSize},
+    monitor::MonitorHandle,
+    window::{Fullscreen, ResizeDirection, Window},
+};
 
 use crate::{
     chrome::{self, PanelHit},
+    monitors::{self, Screen, Span},
     ui::{BarHit, ModalHit},
 };
 
@@ -51,9 +56,11 @@ impl OverlayHit {
 
 impl App {
     pub(super) fn is_fullscreen(&self) -> bool {
-        self.window
-            .as_ref()
-            .is_some_and(|w| w.fullscreen().is_some())
+        self.span.is_some()
+            || self
+                .window
+                .as_ref()
+                .is_some_and(|w| w.fullscreen().is_some())
     }
 
     /// Capture Super / Alt+Tab etc. only while full screen and focused (mstsc's default).
@@ -67,21 +74,65 @@ impl App {
     pub(super) fn toggle_fullscreen(&mut self) {
         // Release keys first so Ctrl/Alt are not left "held" on the remote side.
         self.release_all_keys();
-        if let Some(w) = &self.window {
-            let next = if w.fullscreen().is_some() {
-                None
+        if let Some(w) = self.window.clone() {
+            if self.span.take().is_some() {
+                self.leave_span(&w);
+            } else if w.fullscreen().is_some() {
+                w.set_fullscreen(None);
+            } else if let Some(span) =
+                self.multimon_span(w.available_monitors(), w.primary_monitor())
+            {
+                place_spanning(&w, &span);
+                self.span = Some(span);
             } else {
-                Some(Fullscreen::Borderless(None))
-            };
-            w.set_fullscreen(next);
+                w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
         }
         self.sync_grab();
+    }
+
+    /// The layout over all screens when this window spreads over them, else `None` (one
+    /// screen, Wayland, or too big: plain full screen then).
+    pub(super) fn multimon_span(
+        &self,
+        all: impl Iterator<Item = MonitorHandle>,
+        primary: Option<MonitorHandle>,
+    ) -> Option<Span> {
+        if !self.multimon || self.wayland {
+            return None;
+        }
+        let screens = monitors::test_override().unwrap_or_else(|| {
+            all.map(|m| Screen {
+                x: m.position().x,
+                y: m.position().y,
+                width: m.size().width,
+                height: m.size().height,
+                primary: primary.as_ref() == Some(&m),
+            })
+            .collect()
+        });
+        monitors::span(&screens)
+    }
+
+    /// Back from all screens to a normal window on the primary one.
+    fn leave_span(&self, w: &Window) {
+        w.set_decorations(self.native_frame);
+        let screen = w.primary_monitor().or_else(|| w.current_monitor());
+        if let Some(m) = screen {
+            let (sw, sh) = (m.size().width, m.size().height);
+            let (ww, wh) = (sw * 3 / 4, sh * 3 / 4);
+            w.set_outer_position(PhysicalPosition::new(
+                m.position().x + ((sw - ww) / 2) as i32,
+                m.position().y + ((sh - wh) / 2) as i32,
+            ));
+            let _ = w.request_inner_size(PhysicalSize::new(ww, wh));
+        }
     }
 
     /// Remember this window's size for the visible connection (not while full screen).
     pub(super) fn remember_geometry(&self) {
         let Some(w) = &self.window else { return };
-        if w.fullscreen().is_some() || self.session.log_profile.is_empty() {
+        if self.is_fullscreen() || self.session.log_profile.is_empty() {
             return;
         }
         let size = w.inner_size().to_logical::<f64>(w.scale_factor());
@@ -308,6 +359,16 @@ fn edge_step(can_scroll: bool, pos: f64, len: f64, band: f64) -> i64 {
     } else {
         0
     }
+}
+
+/// Cover every screen with the borderless window.
+pub(super) fn place_spanning(w: &Window, span: &Span) {
+    w.set_decorations(false);
+    w.set_outer_position(PhysicalPosition::new(span.origin.0, span.origin.1));
+    let _ = w.request_inner_size(PhysicalSize::new(
+        u32::from(span.width),
+        u32::from(span.height),
+    ));
 }
 
 #[cfg(test)]

@@ -171,13 +171,22 @@ for s in "${SCENARIOS[@]}"; do
     if [ "$s" = resume ]; then
         printf '4000001\tSBL Desktop\n4000002\tMBL Desktop\n' > "$home/.local/share/nexdesk/open-sessions"
     fi
+    # the multi-monitor scenario: "Use all my monitors" on the test server, and two pretend
+    # screens side by side on the one Xvfb screen (debug builds only); no key capture, as the
+    # full-screen keyboard grab takes the driver's fake keys under Xvfb
+    screens=()
+    if [ "$s" = multimon ]; then
+        printf 'use multimon:i:1\r\n' >> "$home/.config/nexdesk/connections/Test Server.rdp"
+        echo key_capture=false >> "$home/.config/nexdesk/settings"
+        screens=("NEXDESK_TEST_MONITORS=0,0,800x1000,p;800,0,800x1000")
+    fi
     export E2E_HOME="$home"
     rm -rf "${OUT:?}/$s"
     setsid env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
         DISPLAY=":$DISP" HOME="$home" \
         XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
         XDG_CACHE_HOME="$home/.cache" XDG_RUNTIME_DIR="$WORK" \
-        VK_ICD_FILENAMES="$LVP" \
+        VK_ICD_FILENAMES="$LVP" "${screens[@]}" \
         "$APP" > "$WORK/app-$s.log" 2>&1 &
     APP_PID=$!
     if DISPLAY=":$DISP" "$DRIVER" "$scn" "$OUT/$s"; then

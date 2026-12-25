@@ -27,7 +27,7 @@ Groups/quick connect (**done**: header ⚡, Ctrl+L)/tabs, auto-reconnect (**done
 SSH tunnel for RDP (also the post-quantum path for RDP, see `docs/SECURITY_DESIGN.md`), transfers manager with queue and collision dialog (**done**: collision dialog, open folder, queue priority for downloads), clipboard history (**done**: last 5 texts, ⋯ menu), Wake-on-LAN (**done**: saved MAC per connection, learned while online), pre-connection baseline check (**done**), resume where I left off and a forgiving command palette (**done**), GUI e2e harness (**done**: `make e2e`, manager and session window against a local test RDP server, including Pull, pause/resume, the collision dialog, reconnect, uploads, text both ways and NLA sign-in; image clipboard and drag and drop left).
 
 ## P3 – Heavy protocol work (6–10 weeks, parts depend on IronRDP)
-Drive redirection (RDPDR), multi-monitor, wgpu renderer / HiDPI, download resume, audio, session recording, PAM/polkit unlock.
+Drive redirection (RDPDR), multi-monitor (**spanning done**: "Use all my monitors" on X11; one window per monitor and Wayland left), wgpu renderer / HiDPI, download resume, audio, session recording, PAM/polkit unlock.
 
 ## P4 – Enterprise (ongoing)
 Policy file (**done**: `/etc/nexdesk/policy.toml`, fails closed, enforced in the engines), audit log (**done**: hash-chained JSON lines, optional syslog; signing left), Kerberos/SSO, `.deb` + Flatpak, signed releases, smartcard / RD Gateway when upstream lands.

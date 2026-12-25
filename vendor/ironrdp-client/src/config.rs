@@ -583,6 +583,8 @@ pub struct ConfigBuilder {
     desktop_width: Option<u16>,
     desktop_height: Option<u16>,
     desktop_scale_factor: Option<u32>,
+    /// NexDesk patch: the local monitors, for a desktop spread over all of them.
+    monitor_layout: Option<Vec<ironrdp_pdu::gcc::Monitor>>,
     color_depth: Option<u32>,
     performance_flags: Option<ironrdp_pdu::rdp::client_info::PerformanceFlags>,
     codecs: Vec<String>,
@@ -756,6 +758,17 @@ impl ConfigBuilder {
     pub fn with_desktop_height(mut self, height: u16) -> Self {
         self.desktop_height = Some(height);
         self.properties.set_desktop_height(height);
+        self
+    }
+
+    /// NexDesk patch: advertise these monitors in the GCC Client Monitor Data block, so the
+    /// server lays its desktop out over every local screen (mstsc's `use multimon:i:1`).
+    ///
+    /// The desktop size must be the rectangle around all of them; the primary monitor sits at
+    /// (0, 0) and edges are inclusive. An empty list or one monitor sends nothing.
+    #[must_use]
+    pub fn with_monitor_layout(mut self, monitors: Vec<ironrdp_pdu::gcc::Monitor>) -> Self {
+        self.monitor_layout = (monitors.len() > 1).then_some(monitors);
         self
     }
 
@@ -1210,7 +1223,9 @@ impl ConfigBuilder {
             desktop_scale_factor: self.desktop_scale_factor.unwrap_or(0),
             // NexDesk port to connector 0.12: fields that did not exist before keep the old
             // behaviour (single monitor, no RemoteApp, no capture, explicit LAN link) ...
-            monitor_layout: None,
+            monitor_layout: self
+                .monitor_layout
+                .map(|monitors| ironrdp_pdu::gcc::ClientMonitorData { monitors }),
             desktop_physical_size: None,
             desktop_orientation: None,
             device_scale_factor: None,

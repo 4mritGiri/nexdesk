@@ -21,6 +21,8 @@ pub struct Spec {
     pub height: u16,
     pub dynamic_resize: bool,
     pub fullscreen: bool,
+    /// Spread the desktop over all local screens.
+    pub multimon: bool,
     pub capture_keys: bool,
     pub clipboard: bool,
     pub drop_paste: bool,
@@ -50,6 +52,9 @@ pub struct Spec {
     /// The screen's scale in percent (125 for 125 %), so Windows draws text and controls at
     /// that size; 0 = not known. Set by the window, not passed between processes.
     pub scale_percent: u32,
+    /// The local screens the desktop is spread over (empty = one screen). Set by the window,
+    /// not passed between processes.
+    pub monitors: Vec<crate::monitors::Monitor>,
 }
 
 fn esc(s: &str) -> String {
@@ -91,6 +96,7 @@ impl Spec {
         put("height", &self.height.to_string());
         put("dynamic_resize", b(self.dynamic_resize));
         put("fullscreen", b(self.fullscreen));
+        put("multimon", b(self.multimon));
         put("capture_keys", b(self.capture_keys));
         put("clipboard", b(self.clipboard));
         put("drop_paste", b(self.drop_paste));
@@ -143,6 +149,7 @@ impl Spec {
                     height: dim("height")?,
                     dynamic_resize: flag("dynamic_resize"),
                     fullscreen: flag("fullscreen"),
+                    multimon: flag("multimon"),
                     capture_keys: flag("capture_keys"),
                     clipboard: flag("clipboard"),
                     drop_paste: flag("drop_paste"),
@@ -169,6 +176,7 @@ impl Spec {
                         .unwrap_or_default(),
                     vpn_down_after: flag("vpn_down_after"),
                     scale_percent: 0,
+                    monitors: Vec::new(),
                 });
             }
             if let Some((k, v)) = line.split_once('=') {
@@ -421,6 +429,7 @@ mod tests {
             height: 1080,
             dynamic_resize: true,
             fullscreen: false,
+            multimon: true,
             capture_keys: true,
             clipboard: true,
             drop_paste: false,
@@ -437,6 +446,7 @@ mod tests {
             vpn: String::new(),
             vpn_down_after: false,
             scale_percent: 0,
+            monitors: Vec::new(),
             profile: "My PC".into(),
         };
         let text = s.encode();
@@ -446,7 +456,7 @@ mod tests {
         assert_eq!(back.tls, Policy::Strict);
         assert_eq!(back.speed, Speed::Slow);
         assert!(back.domain.is_none());
-        assert!(back.dynamic_resize && !back.fullscreen);
+        assert!(back.dynamic_resize && !back.fullscreen && back.multimon);
         assert!(back.require_nla && back.zero_trust);
         assert_eq!((back.color_depth, back.max_fps), (16, 30));
         assert_eq!(back.optimize, nexdesk_core::profiles::Optimize::Text);

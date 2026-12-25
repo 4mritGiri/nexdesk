@@ -208,6 +208,8 @@ pub struct Profile {
     pub post_command: String,
     /// Resize the remote desktop to follow the window (mstsc: `dynamic resolution:i:1`).
     pub dynamic_resize: bool,
+    /// Spread the remote desktop over all local monitors (mstsc: `use multimon:i:1`).
+    pub multimon: bool,
     /// Refuse servers that do not support Network Level Authentication (NLA / CredSSP).
     pub require_nla: bool,
     /// Zero-trust connection: implies `require_nla`, and the engine never builds the
@@ -258,6 +260,7 @@ impl Default for Profile {
             pre_command: String::new(),
             post_command: String::new(),
             dynamic_resize: false,
+            multimon: false,
             require_nla: false,
             zero_trust: false,
             favorite: false,
@@ -300,6 +303,7 @@ impl Profile {
             pre_command: String::new(),
             post_command: String::new(),
             dynamic_resize: f.get_int("dynamic resolution") == Some(1),
+            multimon: f.get_int("use multimon") == Some(1),
             // These only make a connection stricter, so reading them from any file is safe.
             require_nla: f.get_int("nexdesk require nla") == Some(1),
             zero_trust: f.get_int("nexdesk zero trust") == Some(1),
@@ -371,6 +375,9 @@ impl Profile {
         ));
         if self.dynamic_resize {
             s.push_str("dynamic resolution:i:1\r\n");
+        }
+        if self.multimon {
+            s.push_str("use multimon:i:1\r\n");
         }
         if self.require_nla || self.zero_trust {
             // mstsc's own key, so the requirement also holds when the file is opened elsewhere.
@@ -558,6 +565,7 @@ mod tests {
             pre_command: "nmcli con up \"Work VPN\"".into(),
             post_command: "nmcli con down id Work".into(),
             dynamic_resize: true,
+            multimon: true,
             require_nla: true,
             zero_trust: true,
             favorite: true,

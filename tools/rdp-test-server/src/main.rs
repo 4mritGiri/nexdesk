@@ -300,6 +300,9 @@ async fn main() -> Result<()> {
         .with_sound_factory(Some(Box::new(sound::Factory {
             ready: sound_ready.clone(),
         })))
+        // like Windows, start at the size the client asked for (Display adopts it), so a
+        // desktop spread over several monitors arrives at its full size
+        .with_honor_client_desktop_size(true)
         .build();
     *events.lock().unwrap_or_else(|p| p.into_inner()) = Some(server.event_sender().clone());
     server.set_credentials(Some(Credentials {
