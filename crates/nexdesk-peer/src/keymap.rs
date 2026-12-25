@@ -132,9 +132,150 @@ pub fn wire_code(code: KeyCode) -> Option<u16> {
     evdev(code)
 }
 
+/// What a Windows host types for a wire key: a PC/AT set-1 scan code and whether it is an
+/// "extended" (E0-prefixed) key, or `None` for keys it does not know.
+///
+/// Evdev codes 1-88 are the set-1 scan codes of the main block; the navigation block, right-hand
+/// modifiers and keypad Enter/Slash reuse a main-block code with the E0 prefix.
+/// Pause has no plain scan code (it sends a sequence), so the caller sends it as a virtual key.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_scan(code: u16) -> Option<(u16, bool)> {
+    Some(match code {
+        1..=88 => (code, false),
+        96 => (0x1c, true),   // keypad Enter
+        97 => (0x1d, true),   // right Ctrl
+        98 => (0x35, true),   // keypad /
+        99 => (0x37, true),   // Print Screen
+        100 => (0x38, true),  // right Alt (AltGr)
+        102 => (0x47, true),  // Home
+        103 => (0x48, true),  // Up
+        104 => (0x49, true),  // Page Up
+        105 => (0x4b, true),  // Left
+        106 => (0x4d, true),  // Right
+        107 => (0x4f, true),  // End
+        108 => (0x50, true),  // Down
+        109 => (0x51, true),  // Page Down
+        110 => (0x52, true),  // Insert
+        111 => (0x53, true),  // Delete
+        113 => (0x20, true),  // Mute
+        114 => (0x2e, true),  // Volume down
+        115 => (0x30, true),  // Volume up
+        117 => (0x59, false), // keypad = (on keyboards that have it)
+        121 => (0x7e, false), // keypad , (Brazilian)
+        125 => (0x5b, true),  // left Windows key
+        126 => (0x5c, true),  // right Windows key
+        127 => (0x5d, true),  // Menu
+        _ => return None,
+    })
+}
+
+/// Evdev code of the Pause key.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const PAUSE: u16 = 119;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_keys_map_to_windows_scan_codes() {
+        // main block: the same number
+        assert_eq!(
+            windows_scan(evdev(KeyCode::KeyA).unwrap()),
+            Some((0x1e, false))
+        );
+        assert_eq!(
+            windows_scan(evdev(KeyCode::Escape).unwrap()),
+            Some((0x01, false))
+        );
+        assert_eq!(
+            windows_scan(evdev(KeyCode::F12).unwrap()),
+            Some((0x58, false))
+        );
+        assert_eq!(
+            windows_scan(evdev(KeyCode::NumpadEnter).unwrap()),
+            Some((0x1c, true))
+        );
+        // the same scan code with and without the E0 prefix are different keys
+        assert_eq!(
+            windows_scan(evdev(KeyCode::ControlLeft).unwrap()),
+            Some((0x1d, false))
+        );
+        assert_eq!(
+            windows_scan(evdev(KeyCode::ControlRight).unwrap()),
+            Some((0x1d, true))
+        );
+        assert_eq!(
+            windows_scan(evdev(KeyCode::Delete).unwrap()),
+            Some((0x53, true))
+        );
+        assert_eq!(
+            windows_scan(evdev(KeyCode::NumpadDecimal).unwrap()),
+            Some((0x53, false))
+        );
+        assert_eq!(
+            windows_scan(evdev(KeyCode::ArrowLeft).unwrap()),
+            Some((0x4b, true))
+        );
+        assert_eq!(
+            windows_scan(evdev(KeyCode::SuperLeft).unwrap()),
+            Some((0x5b, true))
+        );
+        assert_eq!(evdev(KeyCode::Pause), Some(PAUSE));
+        assert_eq!(windows_scan(PAUSE), None, "Pause goes as a virtual key");
+        assert_eq!(windows_scan(0), None);
+        assert_eq!(windows_scan(500), None);
+    }
+
+    #[test]
+    fn every_known_key_reaches_a_windows_host() {
+        use KeyCode::*;
+        for c in [
+            Backquote,
+            Minus,
+            Equal,
+            Backspace,
+            Tab,
+            BracketLeft,
+            Backslash,
+            CapsLock,
+            Semicolon,
+            Quote,
+            Enter,
+            ShiftLeft,
+            ShiftRight,
+            Comma,
+            Slash,
+            AltLeft,
+            AltRight,
+            Space,
+            F1,
+            F10,
+            F11,
+            NumLock,
+            ScrollLock,
+            Numpad7,
+            NumpadMultiply,
+            NumpadSubtract,
+            NumpadAdd,
+            NumpadDivide,
+            PrintScreen,
+            Home,
+            End,
+            PageUp,
+            PageDown,
+            Insert,
+            ArrowUp,
+            ArrowDown,
+            ArrowRight,
+            SuperRight,
+            ContextMenu,
+            IntlBackslash,
+        ] {
+            let n = evdev(c).unwrap_or_else(|| panic!("{c:?} has no evdev code"));
+            assert!(windows_scan(n).is_some(), "{c:?} ({n}) has no scan code");
+        }
+    }
 
     #[test]
     fn well_known_keys_have_their_evdev_numbers() {

@@ -39,3 +39,14 @@ libc = "0.2"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "remote_desktop", "screencast"], optional = true }
 pipewire = { version = "0.9", optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
+
+# Windows: GDI capture, SendInput, monitor and window lists (src/platform/windows.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

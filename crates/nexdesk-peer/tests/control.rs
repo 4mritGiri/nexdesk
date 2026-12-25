@@ -1,5 +1,7 @@
 //! The manager's flow without a terminal: probe -> trust -> consent over stdin/stdout.
 //! Run under xvfb-run (the viewer opens a window); skipped when there is no DISPLAY.
+// They share a desktop through an X server (Xvfb), so they run on Linux only.
+#![cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

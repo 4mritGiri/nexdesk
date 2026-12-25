@@ -1,5 +1,7 @@
 //! End-to-end on a real (virtual) X server. Run with: xvfb-run -a cargo test -p nexdesk-peer --test loopback
 //! Skipped (passes) when no DISPLAY is available.
+// They share a desktop through an X server (Xvfb), so they run on Linux only.
+#![cfg(target_os = "linux")]
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -1,6 +1,6 @@
 //! The screen-share portal path on a real Wayland compositor (view-only). Needs a Wayland session with
 //! xdg-desktop-portal and `NEXDESK_PORTAL_TEST=<r>,<g>,<b>`: the colour the desktop background is set to.
-#![cfg(feature = "wayland")]
+#![cfg(all(target_os = "linux", feature = "wayland"))]
 use std::time::Duration;
 
 #[test]

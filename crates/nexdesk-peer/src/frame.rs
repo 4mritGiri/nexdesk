@@ -93,6 +93,29 @@ mod tests {
     }
 }
 
+/// Grey stripes over the shield's windows (screen rectangles, clipped to the captured `area`),
+/// so a hidden window is visibly hidden rather than looking broken.
+pub fn paint_masks(
+    buf: &mut [u8],
+    (ox, oy, w, h): (i32, i32, i32, i32),
+    rects: &[(i32, i32, i32, i32)],
+) {
+    for &(rx, ry, rw, rh) in rects {
+        // clip to the captured area, in capture coordinates
+        let (x0, y0) = ((rx - ox).max(0), (ry - oy).max(0));
+        let (x1, y1) = ((rx - ox + rw).min(w), (ry - oy + rh).min(h));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y as usize * w as usize + x as usize) * 4;
+                let v = if ((x + y) / 12) % 2 == 0 { 0x2a } else { 0x36 };
+                if let Some(p) = buf.get_mut(i..i + 4) {
+                    p.copy_from_slice(&[v, v, v, 0]);
+                }
+            }
+        }
+    }
+}
+
 /// Slow-connection picture: BGRX turned into 16 shades of grey in place. Far fewer distinct values
 /// (and no colour noise) make the tile diff smaller and LZ4 several times more effective; text and
 /// window edges stay readable.

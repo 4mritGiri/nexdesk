@@ -1,4 +1,6 @@
 //! File transfer and chat through a real agent session. Run under xvfb-run; skipped without DISPLAY.
+// They share a desktop through an X server (Xvfb), so they run on Linux only.
+#![cfg(target_os = "linux")]
 use std::net::TcpListener;
 use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};

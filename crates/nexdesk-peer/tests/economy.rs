@@ -1,6 +1,8 @@
 //! Slow-connection picture on a real (virtual) X server: a viewer that shows frames late gets the grey
 //! picture and a chat line saying why; when it keeps up again, colour comes back.
 //! Run with: NEXDESK_BACKEND=x11 xvfb-run -a cargo test -p nexdesk-peer --test economy.
+// They share a desktop through an X server (Xvfb), so they run on Linux only.
+#![cfg(target_os = "linux")]
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

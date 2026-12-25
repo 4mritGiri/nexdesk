@@ -5142,6 +5142,7 @@ dependencies = [
  "softbuffer",
  "thiserror 1.0.69",
  "tokio",
+ "windows-sys 0.59.0",
  "winit",
  "x11rb",
 ]

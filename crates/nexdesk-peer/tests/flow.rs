@@ -1,5 +1,7 @@
 //! Flow control: the agent keeps only a few screen updates in flight and the viewer's acknowledgements release more.
 //! Run with: xvfb-run -a cargo test -p nexdesk-peer --test flow. Skipped (passes) when no DISPLAY is available.
+// They share a desktop through an X server (Xvfb), so they run on Linux only.
+#![cfg(target_os = "linux")]
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;

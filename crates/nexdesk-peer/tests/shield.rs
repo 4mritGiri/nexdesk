@@ -1,6 +1,8 @@
 //! Scam shield on a real (virtual) X server: the person at the agent ends a session and blocks the
 //! viewer, which is then refused even though it is on the allow list.
 //! Run with: xvfb-run -a cargo test -p nexdesk-peer --test shield. Skipped without DISPLAY.
+// They share a desktop through an X server (Xvfb), so they run on Linux only.
+#![cfg(target_os = "linux")]
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;

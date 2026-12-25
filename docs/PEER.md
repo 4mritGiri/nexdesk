@@ -1,7 +1,7 @@
 # NexDesk peer protocol (P5a prototype): agent + viewer
 
 Control a Linux **X11** machine from another Linux machine, directly by IP address, with the hybrid post-quantum handshake from `docs/CRYPTO.md`.
-Direct by IP, or by ID through a relay you run (`docs/RELAY.md`); no other server is involved. **Prototype: unreviewed crypto, Wayland host is new and untested on a real desktop, no Windows host, no audio/files yet.**
+Direct by IP, or by ID through a relay you run (`docs/RELAY.md`); no other server is involved. **Prototype: unreviewed crypto, Wayland host is new and untested on a real desktop, Windows host built but not yet run on Windows, no audio/files yet.**
 
 ## Try it (two terminals, or two laptops)
 Build: `cargo build --release -p nexdesk-peer` (produces `nexdesk-agent` and `nexdesk-peer-view`).
@@ -86,7 +86,31 @@ The agent watches how much of the last few seconds it spent waiting for the view
 `NEXDESK_BACKEND=x11 xvfb-run -a cargo test -p nexdesk-peer` (or `make test`) starts a real X server and checks. Without `NEXDESK_BACKEND=x11` on a Wayland desktop the agent would ask the real desktop's share dialog instead of using the test X server, and the session tests time out. It checks: the screen arrives pixel-exact, later changes arrive, mouse moves the real pointer, an unapproved viewer receives nothing, a wrong pin aborts the handshake, view-only blocks input, clipboard text both ways, clipboard pictures both ways on X11 (with garbage refused and no echo), banking windows painted over before the picture leaves (with and without a window manager's client list), Stop and block ending a live session and refusing that viewer afterwards (even on the allow list, even inside the reconnect grace), the scam-shield `RISK` line, a viewer that shows frames late getting the grey picture with a chat line and colour coming back when it keeps up, saved helpers (save, rename, remove, named in the consent warnings), the pointer image, the manager flow (probe, `--trust`, consent over stdin/stdout, deny ends the viewer), a screen resize that keeps the session, two monitors with switching and pointer mapping, an idle screen that stops producing tiles, toolbar layout and hit tests, a viewer that survives an agent restart, a folder upload with decline, no-overwrite and hostile-path refusal plus chat both ways, plus unit tests for diffing, tile bounds and hostile messages.
 
 ## Not done yet
-Windows/macOS host, file clipboard, file download and a file manager, audio, a GUI viewer inside the manager window (the viewer is still its own window), encrypted identity storage, rate limiting beyond the delay, fuzzing.
+macOS host, a Windows service (login screen, UAC, unattended), file clipboard, file download and a file manager, audio, a GUI viewer inside the manager window (the viewer is still its own window), encrypted identity storage, rate limiting beyond the delay, fuzzing.
+
+## Windows host
+
+**Built and type-checked, not yet run on a Windows machine.** `nexdesk-agent.exe` uses the same protocol, consent,
+allow list and scam shield as on Linux; only `crates/nexdesk-peer/src/platform/windows.rs` is new.
+
+* Picture: GDI (`BitBlt` of one monitor into a DIB section, 30 times a second, then the same tile diff and LZ4 as
+  X11). The pointer is drawn into the picture. The agent asks Windows for real pixels (per-monitor DPI awareness), so
+  125 % and 150 % screens are not blurred or offset.
+* Monitors: `EnumDisplayMonitors`, primary first; Screen n/m switches between them as on Linux, and plugging a
+  monitor in or out starts a fresh picture.
+* Input: `SendInput` with scan codes, so a key keeps its position whatever the keyboard layout on either side;
+  the mouse goes to absolute positions on the whole virtual screen.
+* Scam shield: visible top-level windows whose title matches (banking, payment, password managers) are painted over,
+  using the visible frame from DWM; windows on other virtual desktops are skipped.
+* Clipboard: text and pictures through the system clipboard (the same polling as macOS).
+* Limits: the agent sees the desktop of the user it runs as. UAC prompts and the lock screen are on the secure
+  desktop and come through black (the picture keeps its last frame and reports an error until they close). Windows
+  of programs running as administrator do not take input from a normal-user agent (UIPI); the viewer is told
+  "input was blocked". Both need a service, which is planned. Desktop Duplication (faster than GDI) is planned too.
+* Build: `cargo build --release -p nexdesk-peer --no-default-features` on Windows (or `make portable`).
+  Here it is type-checked with `cargo check --target x86_64-pc-windows-gnu`; CI compiles it on `windows-latest`.
+  The key table and the monitor and mouse arithmetic are unit tested on every system
+  (`keymap::windows_scan`, `platform/win_geom.rs`).
 
 ## Wayland host
 

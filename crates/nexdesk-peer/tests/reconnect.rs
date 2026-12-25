@@ -1,5 +1,7 @@
 //! The viewer survives an agent restart: it reconnects to the same pinned identity by itself.
 //! Run under xvfb-run; skipped without DISPLAY.
+// They share a desktop through an X server (Xvfb), so they run on Linux only.
+#![cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;

@@ -1,9 +1,9 @@
-//! Platforms without a screen-sharing backend yet (Windows, macOS). The viewer works there; sharing the
+//! Platforms without a screen-sharing backend yet (macOS). The viewer works there; sharing the
 //! screen of such a computer reports a clear error. Add a backend here by providing the same API as `linux`.
 use crate::wire::Msg;
 use crate::PeerError;
 
-const NOT_YET: &str = "sharing this computer's screen is not supported on this operating system yet (the viewer works; the agent runs on Linux)";
+const NOT_YET: &str = "sharing this computer's screen is not supported on this operating system yet (the viewer works; the agent runs on Linux and Windows)";
 
 pub struct Display;
 
